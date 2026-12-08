@@ -22,7 +22,8 @@ portable-data/
 *.sqlite-wal
 *.db
 *.pid
-*.lock
+bridge.lock
+*.bridge.lock
 cookies*.txt
 *.part
 *.ytdl

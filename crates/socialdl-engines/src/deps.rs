@@ -1,0 +1,1102 @@
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use socialdl_core::config::{AppConfig, AppDirectories, UpdateChannel};
+use socialdl_core::error::SocialDlError;
+use socialdl_core::models::{DependencyInfo, DependencySource, DiscoveredCandidate};
+use std::collections::HashSet;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::Duration;
+use tokio::process::Command;
+
+pub const MANAGED_TOOLS: &[&str] = &["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UpdateCheckSummary {
+    pub tool: String,
+    pub installed_version: Option<String>,
+    pub latest_version: Option<String>,
+    pub update_available: bool,
+    pub can_auto_install: bool,
+    pub release_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstallResult {
+    pub tool: String,
+    pub version: String,
+    pub installed_path: String,
+    pub sha256_verified: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubRelease {
+    tag_name: String,
+    html_url: String,
+    assets: Vec<GithubAsset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct GithubAsset {
+    name: String,
+    browser_download_url: String,
+    digest: Option<String>,
+}
+
+pub struct DependencyManager {
+    dirs: AppDirectories,
+    http: Client,
+}
+
+impl DependencyManager {
+    pub fn new(dirs: AppDirectories) -> Result<Self, SocialDlError> {
+        let http = Client::builder()
+            .user_agent(format!("SocialDL/{}", env!("CARGO_PKG_VERSION")))
+            .timeout(Duration::from_secs(300))
+            .connect_timeout(Duration::from_secs(15))
+            .build()
+            .map_err(|e| SocialDlError::Config(format!("HTTP client init failed: {e}")))?;
+
+        Ok(Self { dirs, http })
+    }
+
+    pub fn active_tools_dir(&self) -> &Path {
+        if self.dirs.portable {
+            &self.dirs.portable_tools_dir
+        } else {
+            &self.dirs.managed_tools_dir
+        }
+    }
+
+    /// Discovers all dependencies following the 5-tier priority order:
+    /// 1. Custom user path
+    /// 2. System PATH
+    /// 3. SocialDL portable tools directory
+    /// 4. Known OS installation directories
+    /// 5. SocialDL managed tools directory
+    pub async fn discover_all(&self, config: &AppConfig) -> Vec<DependencyInfo> {
+        let specs = [
+            ("yt-dlp", true, config.dependencies.yt_dlp_path.as_deref()),
+            ("ffmpeg", true, config.dependencies.ffmpeg_path.as_deref()),
+            ("ffprobe", true, config.dependencies.ffprobe_path.as_deref()),
+            (
+                "gallery-dl",
+                false,
+                config.dependencies.gallery_dl_path.as_deref(),
+            ),
+            ("deno", false, config.dependencies.deno_path.as_deref()),
+        ];
+
+        let mut results = Vec::with_capacity(specs.len());
+        for (name, required, custom) in specs {
+            results.push(self.discover_one(name, required, custom).await);
+        }
+        results
+    }
+
+    pub async fn resolve_binary_path(
+        &self,
+        name: &str,
+        config: &AppConfig,
+    ) -> Result<PathBuf, SocialDlError> {
+        let custom = match name {
+            "yt-dlp" => config.dependencies.yt_dlp_path.as_deref(),
+            "ffmpeg" => config.dependencies.ffmpeg_path.as_deref(),
+            "ffprobe" => config.dependencies.ffprobe_path.as_deref(),
+            "gallery-dl" => config.dependencies.gallery_dl_path.as_deref(),
+            "deno" => config.dependencies.deno_path.as_deref(),
+            _ => None,
+        };
+        let info = self.discover_one(name, true, custom).await;
+        if let Some(p) = info.selected_path {
+            Ok(PathBuf::from(p))
+        } else {
+            Err(SocialDlError::MissingDependency {
+                name: name.to_string(),
+                hint: format!(
+                    "Open SocialDL -> Dependencies and click 'Install {name}', or run `socialdl deps install {name}`."
+                ),
+            })
+        }
+    }
+
+    pub async fn discover_one(
+        &self,
+        name: &str,
+        required: bool,
+        custom_path: Option<&str>,
+    ) -> DependencyInfo {
+        let bin_names = platform_binary_filenames(name);
+        let mut raw_candidates: Vec<(PathBuf, DependencySource)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        // 1. Custom path configured by user
+        if let Some(custom) = custom_path
+            && !custom.trim().is_empty()
+        {
+            let p = PathBuf::from(custom.trim());
+            if p.is_file() && seen.insert(normalize_dedup_key(&p)) {
+                raw_candidates.push((p, DependencySource::CustomUserPath));
+            }
+        }
+
+        // 2. System PATH
+        if let Some(path_var) = std::env::var_os("PATH") {
+            for dir in std::env::split_paths(&path_var) {
+                for bin in &bin_names {
+                    let candidate = dir.join(bin);
+                    if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                        raw_candidates.push((candidate, DependencySource::SystemPath));
+                    }
+                }
+            }
+        }
+
+        // 3. Portable SocialDL tools directory
+        for bin in &bin_names {
+            let candidate = self.dirs.portable_tools_dir.join(bin);
+            if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                raw_candidates.push((candidate, DependencySource::PortableDir));
+            }
+        }
+
+        // 4. Known OS installation directories
+        for dir in known_system_tool_dirs() {
+            for bin in &bin_names {
+                let candidate = dir.join(bin);
+                if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                    raw_candidates.push((candidate, DependencySource::KnownSystemDir));
+                }
+            }
+        }
+
+        // 5. SocialDL managed tools directory
+        for bin in &bin_names {
+            let candidate = self.dirs.managed_tools_dir.join(bin);
+            if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                raw_candidates.push((candidate, DependencySource::ManagedBySocialDl));
+            }
+        }
+
+        let mut discovered_candidates = Vec::new();
+        let mut selected: Option<(String, Option<String>, DependencySource)> = None;
+
+        for (path, source) in raw_candidates {
+            let version = probe_tool_version(name, &path).await;
+            let path_str = path.to_string_lossy().to_string();
+            if version.is_some() && selected.is_none() {
+                selected = Some((path_str.clone(), version.clone(), source));
+            }
+            discovered_candidates.push(DiscoveredCandidate {
+                path: path_str,
+                version,
+                source,
+            });
+        }
+
+        // If SocialDL has a managed tool installed and no explicit CustomUserPath was set,
+        // prefer the newer managed tool if the system PATH candidate is older.
+        if custom_path.is_none()
+            && let Some(managed) = discovered_candidates
+                .iter()
+                .find(|c| c.source == DependencySource::ManagedBySocialDl && c.version.is_some())
+            && let Some((_, ref cur_ver, cur_src)) = selected
+            && cur_src != DependencySource::ManagedBySocialDl
+            && is_version_newer(managed.version.as_deref(), cur_ver.as_deref())
+        {
+            selected = Some((
+                managed.path.clone(),
+                managed.version.clone(),
+                managed.source,
+            ));
+        }
+
+        let (selected_path, version, source) = match selected {
+            Some((p, v, s)) => (Some(p), v, Some(s)),
+            None => (None, None, None),
+        };
+
+        let available = selected_path.is_some();
+        let notes = if available {
+            None
+        } else if can_install_portable_asset(name) {
+            Some("Not found locally. Ready for 1-click verified portable installation.".into())
+        } else {
+            Some(package_manager_hint(name))
+        };
+
+        DependencyInfo {
+            name: name.to_string(),
+            required,
+            available,
+            selected_path,
+            version,
+            architecture: Some(std::env::consts::ARCH.to_string()),
+            source,
+            compatible: available,
+            update_available: None,
+            discovered_candidates,
+            notes,
+        }
+    }
+
+    /// Queries official GitHub release APIs to check for updates across dependencies.
+    pub async fn check_for_updates(&self, config: &AppConfig) -> Vec<UpdateCheckSummary> {
+        let discovered = self.discover_all(config).await;
+        let mut summaries = Vec::with_capacity(discovered.len());
+
+        for dep in discovered {
+            let release = self
+                .fetch_latest_release(&dep.name, config.dependencies.update_channel)
+                .await
+                .ok();
+
+            let latest_version = release
+                .as_ref()
+                .map(|r| normalize_version_tag(&r.tag_name));
+            let update_available = match (&dep.version, &latest_version) {
+                (Some(cur), Some(lat)) => is_remote_newer(cur, lat),
+                (None, Some(_)) => false,
+                _ => false,
+            };
+
+            summaries.push(UpdateCheckSummary {
+                tool: dep.name.clone(),
+                installed_version: dep.version,
+                latest_version,
+                update_available,
+                can_auto_install: can_install_portable_asset(&dep.name),
+                release_url: release.map(|r| r.html_url),
+            });
+        }
+
+        summaries
+    }
+
+    /// Discovers dependencies and enriches them with live `update_available` version tags.
+    pub async fn discover_with_updates(&self, config: &AppConfig) -> Vec<DependencyInfo> {
+        let mut deps = self.discover_all(config).await;
+        for dep in &mut deps {
+            if let Ok(rel) = self
+                .fetch_latest_release(&dep.name, config.dependencies.update_channel)
+                .await
+            {
+                let latest = normalize_version_tag(&rel.tag_name);
+                if let Some(ref cur) = dep.version
+                    && is_remote_newer(cur, &latest)
+                {
+                    dep.update_available = Some(latest);
+                }
+            }
+        }
+        deps
+    }
+
+    /// Downloads, verifies SHA-256 checksum, extracts (if needed), smoke-tests, and atomically installs
+    /// or updates a registered dependency inside SocialDL's managed tools directory with backup rollback.
+    pub async fn install_or_update<F>(
+        &self,
+        tool: &str,
+        channel: UpdateChannel,
+        mut on_progress: F,
+    ) -> Result<InstallResult, SocialDlError>
+    where
+        F: FnMut(&str, Option<f64>) + Send,
+    {
+        if !MANAGED_TOOLS.contains(&tool) {
+            return Err(SocialDlError::Validation(format!(
+                "Unknown or unregistered dependency '{tool}'. Only registered tools can be installed."
+            )));
+        }
+
+        let target_tool = if tool == "ffprobe" { "ffmpeg" } else { tool };
+        if !can_install_portable_asset(target_tool) {
+            return Err(SocialDlError::Validation(format!(
+                "Automatic portable binary is not published for '{target_tool}' on {}/{}. {}",
+                std::env::consts::OS,
+                std::env::consts::ARCH,
+                package_manager_hint(target_tool)
+            )));
+        }
+
+        on_progress("Fetching official release metadata", Some(5.0));
+        let release = self.fetch_latest_release(target_tool, channel).await?;
+
+        let spec = select_asset_for_current_platform(target_tool, &release)?;
+        let expected_sha256 = self
+            .resolve_expected_sha256(&release, &spec.asset_name, spec.digest.as_deref())
+            .await?;
+
+        let tools_dir = self.active_tools_dir().to_path_buf();
+        std::fs::create_dir_all(&tools_dir)?;
+
+        let tmp_download = self
+            .dirs
+            .temp_dir
+            .join(format!("{}.download.tmp", spec.asset_name));
+
+        on_progress(&format!("Downloading {}", spec.asset_name), Some(15.0));
+        let actual_sha256 = self
+            .download_file_with_sha256(&spec.download_url, &tmp_download, &mut on_progress)
+            .await?;
+
+        on_progress("Verifying SHA-256 cryptographic checksum", Some(85.0));
+        if !actual_sha256.eq_ignore_ascii_case(&expected_sha256) {
+            let _ = std::fs::remove_file(&tmp_download);
+            return Err(SocialDlError::SecurityViolation(format!(
+                "SHA-256 checksum mismatch for {}! Expected {}, got {}. Aborting installation.",
+                spec.asset_name, expected_sha256, actual_sha256
+            )));
+        }
+
+        on_progress("Staging and verifying executable", Some(92.0));
+        let installed_path = match spec.archive_kind {
+            ArchiveKind::StandaloneBinary => {
+                let dest_name = primary_binary_filename(target_tool);
+                let dest_path = tools_dir.join(dest_name);
+                atomic_install_binary(target_tool, &tmp_download, &dest_path).await?;
+                dest_path
+            }
+            ArchiveKind::ZipSingleBinary { inner_name } => {
+                let staged = self.dirs.temp_dir.join(format!("{target_tool}.staged"));
+                extract_single_from_zip(&tmp_download, inner_name, &staged)?;
+                let _ = std::fs::remove_file(&tmp_download);
+                let dest_path = tools_dir.join(primary_binary_filename(target_tool));
+                atomic_install_binary(target_tool, &staged, &dest_path).await?;
+                dest_path
+            }
+            ArchiveKind::ZipFfmpegSuite => {
+                let staged_ffmpeg = self.dirs.temp_dir.join("ffmpeg.staged.exe");
+                let staged_ffprobe = self.dirs.temp_dir.join("ffprobe.staged.exe");
+                extract_ending_with_from_zip(&tmp_download, "/bin/ffmpeg.exe", &staged_ffmpeg)?;
+                extract_ending_with_from_zip(&tmp_download, "/bin/ffprobe.exe", &staged_ffprobe)?;
+                let _ = std::fs::remove_file(&tmp_download);
+
+                let dest_ffmpeg = tools_dir.join(primary_binary_filename("ffmpeg"));
+                let dest_ffprobe = tools_dir.join(primary_binary_filename("ffprobe"));
+                atomic_install_binary("ffmpeg", &staged_ffmpeg, &dest_ffmpeg).await?;
+                atomic_install_binary("ffprobe", &staged_ffprobe, &dest_ffprobe).await?;
+                if tool == "ffprobe" {
+                    dest_ffprobe
+                } else {
+                    dest_ffmpeg
+                }
+            }
+            ArchiveKind::TarXzFfmpegSuite => {
+                let extract_dir = self.dirs.temp_dir.join("ffmpeg-extract");
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                std::fs::create_dir_all(&extract_dir)?;
+                extract_tar_xz(&tmp_download, &extract_dir).await?;
+                let _ = std::fs::remove_file(&tmp_download);
+
+                let found_ffmpeg = find_file_recursive(&extract_dir, "ffmpeg").ok_or_else(|| {
+                    SocialDlError::EngineExecution {
+                        tool: "tar".into(),
+                        reason: "ffmpeg binary not found in archive".into(),
+                        retryable: false,
+                    }
+                })?;
+                let found_ffprobe =
+                    find_file_recursive(&extract_dir, "ffprobe").ok_or_else(|| {
+                        SocialDlError::EngineExecution {
+                            tool: "tar".into(),
+                            reason: "ffprobe binary not found in archive".into(),
+                            retryable: false,
+                        }
+                    })?;
+
+                let dest_ffmpeg = tools_dir.join("ffmpeg");
+                let dest_ffprobe = tools_dir.join("ffprobe");
+                atomic_install_binary("ffmpeg", &found_ffmpeg, &dest_ffmpeg).await?;
+                atomic_install_binary("ffprobe", &found_ffprobe, &dest_ffprobe).await?;
+                let _ = std::fs::remove_dir_all(&extract_dir);
+                if tool == "ffprobe" {
+                    dest_ffprobe
+                } else {
+                    dest_ffmpeg
+                }
+            }
+        };
+
+        let verified_version = probe_tool_version(tool, &installed_path)
+            .await
+            .unwrap_or_else(|| normalize_version_tag(&release.tag_name));
+
+        on_progress("Installation complete", Some(100.0));
+
+        Ok(InstallResult {
+            tool: tool.to_string(),
+            version: verified_version,
+            installed_path: installed_path.to_string_lossy().to_string(),
+            sha256_verified: true,
+        })
+    }
+
+    async fn fetch_latest_release(
+        &self,
+        tool: &str,
+        channel: UpdateChannel,
+    ) -> Result<GithubRelease, SocialDlError> {
+        let repo = match (tool, channel) {
+            ("yt-dlp", UpdateChannel::Nightly) => "yt-dlp/yt-dlp-nightly-builds",
+            ("yt-dlp", _) => "yt-dlp/yt-dlp",
+            ("gallery-dl", _) => "mikf/gallery-dl",
+            ("deno", _) => "denoland/deno",
+            ("ffmpeg" | "ffprobe", _) => "BtbN/FFmpeg-Builds",
+            _ => {
+                return Err(SocialDlError::Validation(format!(
+                    "No official release feed configured for '{tool}'"
+                )));
+            }
+        };
+
+        let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
+        let resp = self
+            .http
+            .get(&api_url)
+            .header("Accept", "application/vnd.github+json")
+            .send()
+            .await
+            .map_err(|e| SocialDlError::EngineExecution {
+                tool: "Dependency Updater".into(),
+                reason: format!("Failed querying GitHub Releases for {repo}: {e}"),
+                retryable: true,
+            })?;
+
+        if !resp.status().is_success() {
+            return Err(SocialDlError::EngineExecution {
+                tool: "Dependency Updater".into(),
+                reason: format!(
+                    "GitHub Releases API returned HTTP {} for {repo}",
+                    resp.status()
+                ),
+                retryable: true,
+            });
+        }
+
+        resp.json::<GithubRelease>()
+            .await
+            .map_err(|e| SocialDlError::EngineExecution {
+                tool: "Dependency Updater".into(),
+                reason: format!("Failed parsing release metadata for {repo}: {e}"),
+                retryable: false,
+            })
+    }
+
+    async fn resolve_expected_sha256(
+        &self,
+        release: &GithubRelease,
+        asset_name: &str,
+        inline_digest: Option<&str>,
+    ) -> Result<String, SocialDlError> {
+        // 1. Prefer GitHub API's cryptographically computed `digest: "sha256:..."` if present
+        if let Some(d) = inline_digest
+            && let Some(hex_part) = d.strip_prefix("sha256:")
+            && hex_part.len() == 64
+        {
+            return Ok(hex_part.to_ascii_lowercase());
+        }
+
+        // 2. Check official checksum files in the same release (`SHA2-256SUMS`, `checksums.sha256`, `<asset>.sha256sum`)
+        let checksum_candidates = [
+            format!("{asset_name}.sha256sum"),
+            "SHA2-256SUMS".to_string(),
+            "SHA256SUMS".to_string(),
+            "checksums.sha256".to_string(),
+        ];
+
+        for candidate_name in checksum_candidates {
+            if let Some(sum_asset) = release.assets.iter().find(|a| a.name == candidate_name) {
+                let text = self
+                    .http
+                    .get(&sum_asset.browser_download_url)
+                    .send()
+                    .await
+                    .map_err(|e| SocialDlError::EngineExecution {
+                        tool: "Checksum Verifier".into(),
+                        reason: format!("Failed downloading checksum manifest: {e}"),
+                        retryable: true,
+                    })?
+                    .text()
+                    .await
+                    .map_err(|e| SocialDlError::EngineExecution {
+                        tool: "Checksum Verifier".into(),
+                        reason: format!("Invalid checksum manifest body: {e}"),
+                        retryable: true,
+                    })?;
+
+                if let Some(found) = parse_sha256_manifest(&text, asset_name) {
+                    return Ok(found);
+                }
+            }
+        }
+
+        Err(SocialDlError::SecurityViolation(format!(
+            "No verifiable SHA-256 checksum published for asset '{asset_name}'; refusing unverified binary execution."
+        )))
+    }
+
+    async fn download_file_with_sha256<F>(
+        &self,
+        url: &str,
+        dest: &Path,
+        on_progress: &mut F,
+    ) -> Result<String, SocialDlError>
+    where
+        F: FnMut(&str, Option<f64>) + Send,
+    {
+        use futures_util::StreamExt;
+
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+
+        let resp =
+            self.http
+                .get(url)
+                .send()
+                .await
+                .map_err(|e| SocialDlError::EngineExecution {
+                    tool: "Dependency Downloader".into(),
+                    reason: format!("Download request failed: {e}"),
+                    retryable: true,
+                })?;
+
+        if !resp.status().is_success() {
+            return Err(SocialDlError::EngineExecution {
+                tool: "Dependency Downloader".into(),
+                reason: format!("Artifact download returned HTTP {}", resp.status()),
+                retryable: true,
+            });
+        }
+
+        let total = resp.content_length();
+        let mut downloaded = 0u64;
+        let mut hasher = Sha256::new();
+        let mut file = std::fs::File::create(dest)?;
+        let mut stream = resp.bytes_stream();
+
+        while let Some(chunk_res) = stream.next().await {
+            let chunk = chunk_res.map_err(|e| SocialDlError::EngineExecution {
+                tool: "Dependency Downloader".into(),
+                reason: format!("Stream interrupted: {e}"),
+                retryable: true,
+            })?;
+            hasher.update(&chunk);
+            file.write_all(&chunk)?;
+            downloaded += chunk.len() as u64;
+
+            if let Some(t) = total
+                && t > 0
+            {
+                let pct = 15.0 + (downloaded as f64 / t as f64) * 68.0;
+                on_progress("Downloading verified package", Some(pct));
+            }
+        }
+        file.sync_all()?;
+        Ok(hex::encode(hasher.finalize()))
+    }
+}
+
+#[derive(Debug)]
+enum ArchiveKind {
+    StandaloneBinary,
+    ZipSingleBinary { inner_name: &'static str },
+    ZipFfmpegSuite,
+    TarXzFfmpegSuite,
+}
+
+#[derive(Debug)]
+struct SelectedAsset {
+    asset_name: String,
+    download_url: String,
+    digest: Option<String>,
+    archive_kind: ArchiveKind,
+}
+
+fn select_asset_for_current_platform(
+    tool: &str,
+    release: &GithubRelease,
+) -> Result<SelectedAsset, SocialDlError> {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+
+    let (preferred_names, archive_kind): (&[&str], ArchiveKind) = match (tool, os, arch) {
+        ("yt-dlp", "windows", "aarch64") => (
+            &["yt-dlp_arm64.exe", "yt-dlp.exe"],
+            ArchiveKind::StandaloneBinary,
+        ),
+        ("yt-dlp", "windows", _) => (&["yt-dlp.exe"], ArchiveKind::StandaloneBinary),
+        ("yt-dlp", "linux", "x86_64") => (
+            &["yt-dlp_linux", "yt-dlp_musllinux"],
+            ArchiveKind::StandaloneBinary,
+        ),
+        ("yt-dlp", "linux", "aarch64") => (
+            &["yt-dlp_linux_aarch64", "yt-dlp_musllinux_aarch64"],
+            ArchiveKind::StandaloneBinary,
+        ),
+        ("yt-dlp", "macos", _) => (&["yt-dlp_macos"], ArchiveKind::StandaloneBinary),
+
+        ("gallery-dl", "windows", _) => (&["gallery-dl.exe"], ArchiveKind::StandaloneBinary),
+        ("gallery-dl", "linux", "x86_64") => (&["gallery-dl.bin"], ArchiveKind::StandaloneBinary),
+
+        ("deno", "windows", "x86_64") => (
+            &["deno-x86_64-pc-windows-msvc.zip"],
+            ArchiveKind::ZipSingleBinary {
+                inner_name: "deno.exe",
+            },
+        ),
+        ("deno", "windows", "aarch64") => (
+            &["deno-aarch64-pc-windows-msvc.zip"],
+            ArchiveKind::ZipSingleBinary {
+                inner_name: "deno.exe",
+            },
+        ),
+        ("deno", "linux", "x86_64") => (
+            &["deno-x86_64-unknown-linux-gnu.zip"],
+            ArchiveKind::ZipSingleBinary { inner_name: "deno" },
+        ),
+        ("deno", "linux", "aarch64") => (
+            &["deno-aarch64-unknown-linux-gnu.zip"],
+            ArchiveKind::ZipSingleBinary { inner_name: "deno" },
+        ),
+        ("deno", "macos", "x86_64") => (
+            &["deno-x86_64-apple-darwin.zip"],
+            ArchiveKind::ZipSingleBinary { inner_name: "deno" },
+        ),
+        ("deno", "macos", "aarch64") => (
+            &["deno-aarch64-apple-darwin.zip"],
+            ArchiveKind::ZipSingleBinary { inner_name: "deno" },
+        ),
+
+        ("ffmpeg", "windows", "x86_64") => (
+            &["ffmpeg-master-latest-win64-gpl.zip"],
+            ArchiveKind::ZipFfmpegSuite,
+        ),
+        ("ffmpeg", "windows", "aarch64") => (
+            &["ffmpeg-master-latest-winarm64-gpl.zip"],
+            ArchiveKind::ZipFfmpegSuite,
+        ),
+        ("ffmpeg", "linux", "x86_64") => (
+            &["ffmpeg-master-latest-linux64-gpl.tar.xz"],
+            ArchiveKind::TarXzFfmpegSuite,
+        ),
+        ("ffmpeg", "linux", "aarch64") => (
+            &["ffmpeg-master-latest-linuxarm64-gpl.tar.xz"],
+            ArchiveKind::TarXzFfmpegSuite,
+        ),
+
+        _ => {
+            return Err(SocialDlError::Validation(format!(
+                "No standalone portable release asset mapped for {tool} on {os}/{arch}"
+            )));
+        }
+    };
+
+    for wanted in preferred_names {
+        if let Some(asset) = release.assets.iter().find(|a| a.name == *wanted) {
+            return Ok(SelectedAsset {
+                asset_name: asset.name.clone(),
+                download_url: asset.browser_download_url.clone(),
+                digest: asset.digest.clone(),
+                archive_kind,
+            });
+        }
+    }
+
+    Err(SocialDlError::EngineExecution {
+        tool: "Dependency Updater".into(),
+        reason: format!(
+            "Official release {} did not contain expected asset {:?}",
+            release.tag_name, preferred_names
+        ),
+        retryable: false,
+    })
+}
+
+pub fn can_install_portable_asset(tool: &str) -> bool {
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let effective = if tool == "ffprobe" { "ffmpeg" } else { tool };
+    match (effective, os, arch) {
+        ("yt-dlp", "windows" | "macos", _) => true,
+        ("yt-dlp", "linux", "x86_64" | "aarch64") => true,
+        ("gallery-dl", "windows", _) => true,
+        ("gallery-dl", "linux", "x86_64") => true,
+        ("deno", "windows" | "linux" | "macos", "x86_64" | "aarch64") => true,
+        ("ffmpeg", "windows" | "linux", "x86_64" | "aarch64") => true,
+        _ => false,
+    }
+}
+
+fn package_manager_hint(tool: &str) -> String {
+    match std::env::consts::OS {
+        "macos" => format!("Install via Homebrew: `brew install {tool}`"),
+        "linux" => format!(
+            "Install via your distribution package manager (e.g., `apt install {tool}`, `pacman -S {tool}`, `dnf install {tool}`, or `pipx install {tool}`)"
+        ),
+        _ => format!("Install via Winget (`winget install {tool}`) or place the binary in SocialDL's tools directory."),
+    }
+}
+
+pub fn parse_sha256_manifest(manifest: &str, target_filename: &str) -> Option<String> {
+    for line in manifest.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let mut parts = trimmed.split_whitespace();
+        let Some(first) = parts.next() else {
+            continue;
+        };
+        if first.len() == 64 && first.chars().all(|c| c.is_ascii_hexdigit()) {
+            if let Some(rest) = parts.next() {
+                let clean_name = rest.trim_start_matches('*').trim_start_matches("./");
+                if clean_name == target_filename
+                    || Path::new(clean_name)
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        == Some(target_filename)
+                {
+                    return Some(first.to_ascii_lowercase());
+                }
+            } else {
+                // Single-file `.sha256sum` containing only the digest
+                return Some(first.to_ascii_lowercase());
+            }
+        }
+    }
+    None
+}
+
+async fn atomic_install_binary(
+    tool: &str,
+    staged_file: &Path,
+    dest_path: &Path,
+) -> Result<(), SocialDlError> {
+    set_executable_permissions(staged_file)?;
+
+    // Smoke-test staged binary BEFORE replacing existing working binary
+    if probe_tool_version(tool, staged_file).await.is_none() {
+        let _ = std::fs::remove_file(staged_file);
+        return Err(SocialDlError::EngineExecution {
+            tool: tool.to_string(),
+            reason: "Downloaded binary failed post-verification version execution test".into(),
+            retryable: false,
+        });
+    }
+
+    let backup_path = dest_path.with_extension("bak");
+    if dest_path.exists() {
+        let _ = std::fs::remove_file(&backup_path);
+        std::fs::rename(dest_path, &backup_path)?;
+    }
+
+    if let Err(err) = move_file_cross_fs(staged_file, dest_path) {
+        // Atomic rollback from backup!
+        if backup_path.exists() {
+            let _ = std::fs::rename(&backup_path, dest_path);
+        }
+        return Err(SocialDlError::Io(err));
+    }
+
+    set_executable_permissions(dest_path)?;
+
+    // Final verification on destination; rollback if failed
+    if probe_tool_version(tool, dest_path).await.is_none() {
+        let _ = std::fs::remove_file(dest_path);
+        if backup_path.exists() {
+            let _ = std::fs::rename(&backup_path, dest_path);
+        }
+        return Err(SocialDlError::EngineExecution {
+            tool: tool.to_string(),
+            reason: "Installed binary failed verification; rolled back to previous version".into(),
+            retryable: false,
+        });
+    }
+
+    let _ = std::fs::remove_file(&backup_path);
+    Ok(())
+}
+
+fn move_file_cross_fs(src: &Path, dst: &Path) -> std::io::Result<()> {
+    match std::fs::rename(src, dst) {
+        Ok(()) => Ok(()),
+        Err(_) => {
+            std::fs::copy(src, dst)?;
+            let _ = std::fs::remove_file(src);
+            Ok(())
+        }
+    }
+}
+
+fn set_executable_permissions(path: &Path) -> Result<(), SocialDlError> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(path)?.permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(path, perms)?;
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+    Ok(())
+}
+
+fn extract_single_from_zip(
+    zip_path: &Path,
+    inner_name: &str,
+    dest: &Path,
+) -> Result<(), SocialDlError> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| SocialDlError::EngineExecution {
+        tool: "Zip Extractor".into(),
+        reason: format!("Invalid zip archive: {e}"),
+        retryable: false,
+    })?;
+
+    let mut entry =
+        archive
+            .by_name(inner_name)
+            .map_err(|e| SocialDlError::EngineExecution {
+                tool: "Zip Extractor".into(),
+                reason: format!("Entry '{inner_name}' missing in zip: {e}"),
+                retryable: false,
+            })?;
+
+    let mut out = std::fs::File::create(dest)?;
+    std::io::copy(&mut entry, &mut out)?;
+    out.sync_all()?;
+    Ok(())
+}
+
+fn extract_ending_with_from_zip(
+    zip_path: &Path,
+    suffix: &str,
+    dest: &Path,
+) -> Result<(), SocialDlError> {
+    let file = std::fs::File::open(zip_path)?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|e| SocialDlError::EngineExecution {
+        tool: "Zip Extractor".into(),
+        reason: format!("Invalid zip archive: {e}"),
+        retryable: false,
+    })?;
+
+    for idx in 0..archive.len() {
+        let mut entry = archive
+            .by_index(idx)
+            .map_err(|e| SocialDlError::EngineExecution {
+                tool: "Zip Extractor".into(),
+                reason: e.to_string(),
+                retryable: false,
+            })?;
+        let normalized_name = entry.name().replace('\\', "/");
+        if normalized_name.ends_with(suffix) {
+            let mut out = std::fs::File::create(dest)?;
+            std::io::copy(&mut entry, &mut out)?;
+            out.sync_all()?;
+            return Ok(());
+        }
+    }
+
+    Err(SocialDlError::EngineExecution {
+        tool: "Zip Extractor".into(),
+        reason: format!("No file ending with '{suffix}' found in archive"),
+        retryable: false,
+    })
+}
+
+async fn extract_tar_xz(archive_path: &Path, dest_dir: &Path) -> Result<(), SocialDlError> {
+    let status = Command::new("tar")
+        .arg("-xJf")
+        .arg(archive_path)
+        .arg("-C")
+        .arg(dest_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .status()
+        .await
+        .map_err(|e| SocialDlError::EngineExecution {
+            tool: "tar".into(),
+            reason: format!("Failed invoking system `tar` to extract .tar.xz: {e}"),
+            retryable: false,
+        })?;
+
+    if !status.success() {
+        return Err(SocialDlError::EngineExecution {
+            tool: "tar".into(),
+            reason: "tar exited with non-zero status while extracting FFmpeg".into(),
+            retryable: false,
+        });
+    }
+    Ok(())
+}
+
+fn find_file_recursive(dir: &Path, exact_name: &str) -> Option<PathBuf> {
+    let entries = std::fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if p.is_dir() {
+            if let Some(found) = find_file_recursive(&p, exact_name) {
+                return Some(found);
+            }
+        } else if p.file_name().and_then(|n| n.to_str()) == Some(exact_name) {
+            return Some(p);
+        }
+    }
+    None
+}
+
+fn primary_binary_filename(tool: &str) -> String {
+    if cfg!(windows) {
+        format!("{tool}.exe")
+    } else {
+        tool.to_string()
+    }
+}
+
+fn platform_binary_filenames(tool: &str) -> Vec<String> {
+    if cfg!(windows) {
+        vec![format!("{tool}.exe"), format!("{tool}.cmd")]
+    } else if tool == "gallery-dl" {
+        vec!["gallery-dl".to_string(), "gallery-dl.bin".to_string()]
+    } else {
+        vec![tool.to_string()]
+    }
+}
+
+fn known_system_tool_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(local_app) = std::env::var_os("LOCALAPPDATA") {
+            let base = PathBuf::from(local_app);
+            dirs.push(base.join("Microsoft").join("WinGet").join("Links"));
+            dirs.push(base.join("Programs").join("SocialDL").join("tools"));
+        }
+        if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+            let base = PathBuf::from(user_profile);
+            dirs.push(base.join("scoop").join("shims"));
+        }
+        dirs.push(PathBuf::from(r"C:\ProgramData\chocolatey\bin"));
+    }
+    #[cfg(not(windows))]
+    {
+        dirs.push(PathBuf::from("/usr/local/bin"));
+        dirs.push(PathBuf::from("/usr/bin"));
+        dirs.push(PathBuf::from("/opt/homebrew/bin"));
+        if let Some(home) = std::env::var_os("HOME") {
+            let h = PathBuf::from(home);
+            dirs.push(h.join(".local").join("bin"));
+            dirs.push(h.join(".deno").join("bin"));
+        }
+    }
+    dirs
+}
+
+fn normalize_dedup_key(p: &Path) -> String {
+    let s = p.to_string_lossy().to_string();
+    if cfg!(windows) {
+        s.to_ascii_lowercase()
+    } else {
+        s
+    }
+}
+
+pub async fn probe_tool_version(name: &str, binary_path: &Path) -> Option<String> {
+    let version_flag = match name {
+        "ffmpeg" | "ffprobe" => "-version",
+        _ => "--version",
+    };
+
+    let mut cmd = Command::new(binary_path);
+    cmd.arg(version_flag)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
+
+    if !output.status.success() {
+        return None;
+    }
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    let first_line = text.lines().next()?.trim();
+    if first_line.is_empty() {
+        return None;
+    }
+
+    Some(extract_clean_version(name, first_line))
+}
+
+fn extract_clean_version(name: &str, line: &str) -> String {
+    match name {
+        "ffmpeg" | "ffprobe" => {
+            // e.g. "ffmpeg version 9.1-full_build-www.gyan.dev Copyright..."
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 3 && parts[1] == "version" {
+                parts[2].to_string()
+            } else {
+                line.to_string()
+            }
+        }
+        "deno" => {
+            // e.g. "deno 2.2.1 (stable, release, x86_64-pc-windows-msvc)"
+            line.split_whitespace()
+                .nth(1)
+                .unwrap_or(line)
+                .to_string()
+        }
+        _ => line
+            .split_whitespace()
+            .next()
+            .unwrap_or(line)
+            .trim_start_matches('v')
+            .to_string(),
+    }
+}
+
+fn normalize_version_tag(tag: &str) -> String {
+    tag.trim().trim_start_matches('v').to_string()
+}
+
+fn is_remote_newer(current: &str, latest: &str) -> bool {
+    let cur = normalize_version_tag(current);
+    let lat = normalize_version_tag(latest);
+    if cur == lat || lat == "latest" {
+        return false;
+    }
+    parse_numeric_segments(&lat) > parse_numeric_segments(&cur)
+}
+
+fn is_version_newer(candidate: Option<&str>, current: Option<&str>) -> bool {
+    match (candidate, current) {
+        (Some(cand), Some(cur)) => is_remote_newer(cur, cand),
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+fn parse_numeric_segments(ver: &str) -> Vec<u64> {
+    ver.split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect()
+}
