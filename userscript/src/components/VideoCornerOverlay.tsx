@@ -4,93 +4,346 @@ import {
   ChevronDown,
   Download,
   Film,
+  GripVertical,
+  KeyRound,
+  Loader2,
   Music,
   Search,
   VolumeX,
+  X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { OverlayCornerPref } from "../api/client";
 import { type DownloadPreferences, defaultDownloadPreferences } from "../api/types";
 import type { TranslationDictionary } from "../i18n/translations";
 import {
   type HoveredMediaTarget,
+  detectActiveViewportVideo,
   detectHoveredMediaAtPoint,
+  getVideoQualityHint,
 } from "../platforms/detector";
 
 interface VideoCornerOverlayProps {
   corner: OverlayCornerPref;
-  onToggleCorner: () => void;
-  onQuickDownload: (url: string, prefs: DownloadPreferences) => Promise<void>;
+  onSetCorner: (next: OverlayCornerPref) => void;
+  connState: "checking" | "online_paired" | "online_unpaired" | "offline";
+  onOpenPairing: () => void;
+  onQuickDownload: (url: string, prefs: DownloadPreferences) => Promise<boolean>;
   onInspect: (url: string) => void;
   t: TranslationDictionary;
 }
 
+interface OverlayPosition {
+  top: number;
+  left: number;
+  alignRight: boolean;
+  openUpward: boolean;
+}
+
+const DEFAULT_PILL_WIDTH = 196;
+const DEFAULT_PILL_HEIGHT = 34;
+
+/**
+ * Checks whether a candidate rectangle outside (just above) a video player is covered by
+ * a site's sticky/fixed navigation header or another media element.
+ */
+function isOutsideAboveBlocked(
+  videoEl: Element,
+  candLeft: number,
+  candTop: number,
+  width: number,
+  height: number,
+): boolean {
+  if (typeof document.elementsFromPoint !== "function") return true;
+  const samplePoints = [
+    [candLeft + 14, candTop + height / 2],
+    [candLeft + width / 2, candTop + height / 2],
+    [candLeft + width - 14, candTop + height / 2],
+  ];
+
+  for (const [x, y] of samplePoints) {
+    if (x < 2 || y < 2 || x > window.innerWidth - 2 || y > window.innerHeight - 2) {
+      return true;
+    }
+    const stack = document.elementsFromPoint(x, y);
+    for (const hit of stack) {
+      if (
+        hit === document.documentElement ||
+        hit === document.body ||
+        hit.id === "socialdl-shadow-host" ||
+        hit.contains(videoEl) ||
+        videoEl.contains(hit)
+      ) {
+        continue;
+      }
+      if (hit.tagName === "VIDEO" || hit.tagName === "CANVAS") {
+        return true;
+      }
+      // Walk ancestors to see if this hit belongs to a fixed/sticky header bar
+      let cur: Element | null = hit;
+      for (let d = 0; cur && cur !== document.body && d < 7; d++, cur = cur.parentElement) {
+        const pos = window.getComputedStyle(cur).position;
+        if (pos === "fixed" || pos === "sticky") {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Checks if a small native player button (e.g. TikTok mute/search icon, X/Instagram audio toggle)
+ * sits right at `(x, y)` inside the video corner so we can nudge clear of it.
+ */
+function hasNativeControlAtPoint(videoEl: Element, x: number, y: number): boolean {
+  if (typeof document.elementsFromPoint !== "function") return false;
+  if (x < 2 || y < 2 || x > window.innerWidth - 2 || y > window.innerHeight - 2) {
+    return false;
+  }
+  const hits = document.elementsFromPoint(x, y);
+  for (const el of hits) {
+    if (el.id === "socialdl-shadow-host") continue;
+    if (el === videoEl || el.contains(videoEl)) break;
+    const interactive = el.closest(
+      'button, [role="button"], [role="slider"], input, a[href]',
+    );
+    if (interactive && !interactive.contains(videoEl)) {
+      const r = interactive.getBoundingClientRect();
+      if (r.width > 0 && r.width <= 120 && r.height > 0 && r.height <= 90) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 export function VideoCornerOverlay({
   corner,
-  onToggleCorner,
+  onSetCorner,
+  connState,
+  onOpenPairing,
   onQuickDownload,
   onInspect,
   t,
 }: VideoCornerOverlayProps) {
   const [target, setTarget] = useState<HoveredMediaTarget | null>(null);
-  const [coords, setCoords] = useState<{ top: number; left: number; alignRight: boolean } | null>(
-    null,
-  );
+  const [pos, setPos] = useState<OverlayPosition | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
   const [justQueued, setJustQueued] = useState(false);
+  const [restingFade, setRestingFade] = useState(false);
 
+  const pillRef = useRef<HTMLDivElement | null>(null);
   const hoveringOverlayRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
+  const fadeTimerRef = useRef<number | null>(null);
   const rafPendingRef = useRef(false);
   const activeElementRef = useRef<Element | null>(null);
+  const dismissedElementsRef = useRef<WeakSet<Element>>(new WeakSet());
+  const customDragOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
+  const draggingRef = useRef<{
+    startX: number;
+    startY: number;
+    origLeft: number;
+    origTop: number;
+  } | null>(null);
 
-  const computeCoords = useCallback(
-    (rect: DOMRect, activeCorner: OverlayCornerPref) => {
+  const computeSmartPosition = useCallback(
+    (
+      mediaEl: Element,
+      rect: DOMRect,
+      activeCorner: OverlayCornerPref,
+    ): OverlayPosition | null => {
       if (activeCorner === "disabled") return null;
-      const top = Math.max(10, Math.min(window.innerHeight - 52, rect.top + 12));
-      if (activeCorner === "top-left") {
-        const left = Math.max(10, Math.min(window.innerWidth - 190, rect.left + 12));
-        return { top, left, alignRight: false };
+
+      const measuredW = pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH;
+      const measuredH = pillRef.current?.offsetHeight || DEFAULT_PILL_HEIGHT;
+
+      if (customDragOffsetRef.current) {
+        const clampedLeft = Math.max(
+          8,
+          Math.min(
+            window.innerWidth - measuredW - 8,
+            rect.left + customDragOffsetRef.current.dx,
+          ),
+        );
+        const clampedTop = Math.max(
+          8,
+          Math.min(
+            window.innerHeight - measuredH - 8,
+            rect.top + customDragOffsetRef.current.dy,
+          ),
+        );
+        return {
+          top: clampedTop,
+          left: clampedLeft,
+          alignRight: clampedLeft + measuredW / 2 > window.innerWidth / 2,
+          openUpward: window.innerHeight - (clampedTop + measuredH) < 235,
+        };
       }
-      // top-right: `left` stores distance from viewport left for right edge anchor
-      const rightEdge = Math.max(180, Math.min(window.innerWidth - 10, rect.right - 12));
-      return { top, left: rightEdge, alignRight: true };
+
+      const alignRight = activeCorner === "top-right";
+      const idealLeft = alignRight
+        ? Math.max(8, Math.min(window.innerWidth - measuredW - 8, rect.right - measuredW - 8))
+        : Math.max(8, Math.min(window.innerWidth - measuredW - 8, rect.left + 8));
+
+      // 1. IDM / MisterDownloadManager outer-above placement when space above video is unobstructed
+      const outsideTop = rect.top - measuredH - 6;
+      if (
+        outsideTop >= 10 &&
+        outsideTop + measuredH <= window.innerHeight - 12 &&
+        !isOutsideAboveBlocked(mediaEl, idealLeft, outsideTop, measuredW, measuredH)
+      ) {
+        return {
+          top: Math.round(outsideTop),
+          left: Math.round(idealLeft),
+          alignRight,
+          openUpward: window.innerHeight - (outsideTop + measuredH) < 235,
+        };
+      }
+
+      // 2. Inside top corner placement, nudging below small native corner buttons if present
+      let insideTop = Math.max(10, Math.min(window.innerHeight - measuredH - 10, rect.top + 10));
+      const checkX = alignRight ? idealLeft + measuredW - 18 : idealLeft + 18;
+      if (
+        hasNativeControlAtPoint(mediaEl, checkX, insideTop + measuredH / 2) &&
+        insideTop + 42 < rect.bottom - measuredH
+      ) {
+        insideTop += 40;
+      }
+
+      return {
+        top: Math.round(insideTop),
+        left: Math.round(idealLeft),
+        alignRight,
+        openUpward: window.innerHeight - (insideTop + measuredH) < 235,
+      };
     },
     [],
   );
 
-  const clearHideTimer = () => {
+  const clearTimers = useCallback(() => {
     if (hideTimerRef.current !== null) {
       window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = null;
     }
-  };
+    if (fadeTimerRef.current !== null) {
+      window.clearTimeout(fadeTimerRef.current);
+      fadeTimerRef.current = null;
+    }
+  }, []);
 
-  const scheduleHide = useCallback(() => {
-    clearHideTimer();
-    hideTimerRef.current = window.setTimeout(() => {
-      if (!hoveringOverlayRef.current) {
+  const armRestingFade = useCallback(() => {
+    if (fadeTimerRef.current !== null) window.clearTimeout(fadeTimerRef.current);
+    setRestingFade(false);
+    fadeTimerRef.current = window.setTimeout(() => {
+      if (!hoveringOverlayRef.current && !draggingRef.current) {
+        setRestingFade(true);
+      }
+    }, 2600);
+  }, []);
+
+  const lockTarget = useCallback(
+    (found: HoveredMediaTarget, activeCorner: OverlayCornerPref) => {
+      if (dismissedElementsRef.current.has(found.element)) return;
+      if (hideTimerRef.current !== null) {
+        window.clearTimeout(hideTimerRef.current);
+        hideTimerRef.current = null;
+      }
+      if (activeElementRef.current !== found.element) {
+        setMenuOpen(false);
+        setJustQueued(false);
+        customDragOffsetRef.current = null;
+      }
+      activeElementRef.current = found.element;
+      setTarget(found);
+      setPos(computeSmartPosition(found.element, found.rect, activeCorner));
+      armRestingFade();
+    },
+    [armRestingFade, computeSmartPosition],
+  );
+
+  const scheduleHideIfNoActiveVideo = useCallback(
+    (activeCorner: OverlayCornerPref) => {
+      if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = window.setTimeout(() => {
+        if (hoveringOverlayRef.current || draggingRef.current) return;
+        // On vertical feeds (TikTok / Shorts / Reels), keep subtle pill anchored to actively playing video
+        const playing = detectActiveViewportVideo();
+        if (playing && !dismissedElementsRef.current.has(playing.element)) {
+          activeElementRef.current = playing.element;
+          setTarget(playing);
+          setPos(computeSmartPosition(playing.element, playing.rect, activeCorner));
+          setRestingFade(true);
+          return;
+        }
         setMenuOpen(false);
         setTarget(null);
-        setCoords(null);
+        setPos(null);
         activeElementRef.current = null;
-      }
-    }, 420);
-  }, []);
+      }, 650);
+    },
+    [computeSmartPosition],
+  );
 
   useEffect(() => {
     if (corner === "disabled") {
       setTarget(null);
-      setCoords(null);
+      setPos(null);
       setMenuOpen(false);
       return;
     }
 
-    const onPointerMove = (e: MouseEvent) => {
-      if (hoveringOverlayRef.current) {
-        clearHideTimer();
+    // Initial & playback auto-detection so TikTok / Shorts / Reels show the pill immediately
+    const syncActivePlayingVideo = () => {
+      if (hoveringOverlayRef.current || draggingRef.current) return;
+      const activeVid = detectActiveViewportVideo();
+      if (activeVid && !dismissedElementsRef.current.has(activeVid.element)) {
+        lockTarget(activeVid, corner);
+      }
+    };
+
+    const initTimer = window.setTimeout(syncActivePlayingVideo, 350);
+
+    // Capture-phase pointermove pierces TikTok xgplayer & custom player stopPropagation()
+    const onPointerMove = (e: PointerEvent | MouseEvent) => {
+      if (draggingRef.current && activeElementRef.current) {
+        const dxScreen = e.clientX - draggingRef.current.startX;
+        const dyScreen = e.clientY - draggingRef.current.startY;
+        const nextLeft = Math.max(
+          8,
+          Math.min(
+            window.innerWidth - (pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH) - 8,
+            draggingRef.current.origLeft + dxScreen,
+          ),
+        );
+        const nextTop = Math.max(
+          8,
+          Math.min(
+            window.innerHeight - (pillRef.current?.offsetHeight || DEFAULT_PILL_HEIGHT) - 8,
+            draggingRef.current.origTop + dyScreen,
+          ),
+        );
+        const rect = activeElementRef.current.getBoundingClientRect();
+        customDragOffsetRef.current = {
+          dx: nextLeft - rect.left,
+          dy: nextTop - rect.top,
+        };
+        setPos({
+          top: nextTop,
+          left: nextLeft,
+          alignRight: nextLeft > rect.left + rect.width / 2,
+          openUpward: window.innerHeight - (nextTop + DEFAULT_PILL_HEIGHT) < 235,
+        });
         return;
       }
+
+      if (hoveringOverlayRef.current) {
+        setRestingFade(false);
+        return;
+      }
+
       if (rafPendingRef.current) return;
       rafPendingRef.current = true;
 
@@ -98,104 +351,193 @@ export function VideoCornerOverlay({
       window.requestAnimationFrame(() => {
         rafPendingRef.current = false;
         const found = detectHoveredMediaAtPoint(clientX, clientY, evtTarget);
-        if (found) {
-          clearHideTimer();
-          if (activeElementRef.current !== found.element) {
-            setMenuOpen(false);
-            setJustQueued(false);
-          }
-          activeElementRef.current = found.element;
-          setTarget(found);
-          setCoords(computeCoords(found.rect, corner));
+        if (found && !dismissedElementsRef.current.has(found.element)) {
+          lockTarget(found, corner);
         } else if (activeElementRef.current && !menuOpen) {
-          scheduleHide();
+          scheduleHideIfNoActiveVideo(corner);
         }
       });
     };
 
-    const syncPositionOnScroll = () => {
+    const onPointerUp = () => {
+      if (!draggingRef.current) return;
       const el = activeElementRef.current;
-      if (!el || !el.isConnected) {
-        setTarget(null);
-        setCoords(null);
-        return;
+      draggingRef.current = null;
+      if (el && pos) {
+        const rect = el.getBoundingClientRect();
+        const pillMid = pos.left + (pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH) / 2;
+        const preferred: OverlayCornerPref =
+          pillMid < rect.left + rect.width / 2 ? "top-left" : "top-right";
+        if (preferred !== corner) {
+          onSetCorner(preferred);
+        }
       }
+    };
+
+    const syncPositionOnScrollOrResize = () => {
       if (document.fullscreenElement) {
         setTarget(null);
-        setCoords(null);
+        setPos(null);
         setMenuOpen(false);
+        return;
+      }
+      const el = activeElementRef.current;
+      if (!el || !el.isConnected) {
+        syncActivePlayingVideo();
         return;
       }
       const rect = el.getBoundingClientRect();
-      if (rect.bottom < 40 || rect.top > window.innerHeight - 40) {
-        setTarget(null);
-        setCoords(null);
-        setMenuOpen(false);
+      if (rect.bottom < 48 || rect.top > window.innerHeight - 48) {
         activeElementRef.current = null;
+        setTarget(null);
+        setPos(null);
+        setMenuOpen(false);
+        syncActivePlayingVideo();
         return;
       }
-      setCoords(computeCoords(rect, corner));
+      // Refresh quality hint if metadata finished loading
+      setTarget((prev) =>
+        prev && prev.videoElement
+          ? {
+              ...prev,
+              rect,
+              qualityHint: getVideoQualityHint(prev.videoElement) ?? prev.qualityHint,
+            }
+          : prev,
+      );
+      setPos(computeSmartPosition(el, rect, corner));
     };
 
-    window.addEventListener("mousemove", onPointerMove, { passive: true });
-    window.addEventListener("scroll", syncPositionOnScroll, { passive: true, capture: true });
-    window.addEventListener("resize", syncPositionOnScroll, { passive: true });
-    document.addEventListener("fullscreenchange", syncPositionOnScroll);
+    window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+    window.addEventListener("pointerup", onPointerUp, { capture: true, passive: true });
+    window.addEventListener("scroll", syncPositionOnScrollOrResize, {
+      capture: true,
+      passive: true,
+    });
+    window.addEventListener("resize", syncPositionOnScrollOrResize, { passive: true });
+    document.addEventListener("play", syncActivePlayingVideo, true);
+    document.addEventListener("loadedmetadata", syncPositionOnScrollOrResize, true);
+    document.addEventListener("fullscreenchange", syncPositionOnScrollOrResize);
 
     return () => {
-      window.removeEventListener("mousemove", onPointerMove);
-      window.removeEventListener("scroll", syncPositionOnScroll, true);
-      window.removeEventListener("resize", syncPositionOnScroll);
-      document.removeEventListener("fullscreenchange", syncPositionOnScroll);
-      clearHideTimer();
+      window.clearTimeout(initTimer);
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("scroll", syncPositionOnScrollOrResize, true);
+      window.removeEventListener("resize", syncPositionOnScrollOrResize);
+      document.removeEventListener("play", syncActivePlayingVideo, true);
+      document.removeEventListener("loadedmetadata", syncPositionOnScrollOrResize, true);
+      document.removeEventListener("fullscreenchange", syncPositionOnScrollOrResize);
+      clearTimers();
     };
-  }, [corner, computeCoords, menuOpen, scheduleHide]);
+  }, [
+    clearTimers,
+    computeSmartPosition,
+    corner,
+    lockTarget,
+    menuOpen,
+    onSetCorner,
+    pos,
+    scheduleHideIfNoActiveVideo,
+  ]);
 
-  // Recompute position immediately when user switches corner
   useEffect(() => {
     const el = activeElementRef.current;
     if (el && el.isConnected && corner !== "disabled") {
-      setCoords(computeCoords(el.getBoundingClientRect(), corner));
+      customDragOffsetRef.current = null;
+      setPos(computeSmartPosition(el, el.getBoundingClientRect(), corner));
     }
-  }, [corner, computeCoords]);
+  }, [corner, computeSmartPosition]);
 
-  if (corner === "disabled" || !target || !coords) {
+  if (corner === "disabled" || !target || !pos) {
     return null;
   }
 
   const triggerDownload = async (prefs: DownloadPreferences) => {
     setMenuOpen(false);
-    setJustQueued(true);
-    await onQuickDownload(target.postUrl, prefs);
-    window.setTimeout(() => setJustQueued(false), 1800);
+    if (connState === "online_unpaired") {
+      onOpenPairing();
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const ok = await onQuickDownload(target.postUrl, prefs);
+      if (ok) {
+        setJustQueued(true);
+        window.setTimeout(() => setJustQueued(false), 2200);
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const dismissCurrentVideo = (e: React.MouseEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    dismissedElementsRef.current.add(target.element);
+    setMenuOpen(false);
+    setTarget(null);
+    setPos(null);
+    activeElementRef.current = null;
   };
 
   return (
     <div
+      ref={pillRef}
       data-socialdl-video-overlay="true"
       onMouseEnter={() => {
         hoveringOverlayRef.current = true;
-        clearHideTimer();
+        setRestingFade(false);
+        if (hideTimerRef.current !== null) {
+          window.clearTimeout(hideTimerRef.current);
+          hideTimerRef.current = null;
+        }
       }}
       onMouseLeave={() => {
         hoveringOverlayRef.current = false;
         if (!menuOpen) {
-          scheduleHide();
+          armRestingFade();
         }
       }}
+      onMouseDown={(e) => e.stopPropagation()}
+      onClick={(e) => e.stopPropagation()}
       style={{
         position: "fixed",
-        top: `${coords.top}px`,
-        left: coords.alignRight ? undefined : `${coords.left}px`,
-        right: coords.alignRight ? `${window.innerWidth - coords.left}px` : undefined,
-        zIndex: 2147483635,
+        top: `${pos.top}px`,
+        left: `${pos.left}px`,
+        zIndex: 2147483644,
       }}
-      className="pointer-events-auto select-none"
+      className={`pointer-events-auto select-none transition-opacity duration-200 ${
+        restingFade && !menuOpen ? "opacity-60 hover:opacity-100" : "opacity-100"
+      }`}
     >
-      {/* Modern HeroUI v3 Split-Button Corner Pill */}
-      <div className="flex items-center overflow-hidden rounded-xl border border-border bg-surface/92 text-foreground shadow-overlay backdrop-blur-md transition-opacity">
+      {/* IDM / MisterDownloadManager-inspired Draggable Split Download Pill */}
+      <div className="flex h-[34px] items-center overflow-hidden rounded-xl border border-white/20 bg-zinc-950/92 text-zinc-50 shadow-[0_8px_24px_rgba(0,0,0,0.45),0_1px_2px_rgba(0,0,0,0.3)] backdrop-blur-md">
+        {/* 6-dot Drag Handle */}
+        <div
+          role="presentation"
+          title="Drag to reposition button"
+          onPointerDown={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            draggingRef.current = {
+              startX: e.clientX,
+              startY: e.clientY,
+              origLeft: pos.left,
+              origTop: pos.top,
+            };
+          }}
+          className="flex h-full cursor-grab items-center px-1.5 text-zinc-400 transition-colors hover:bg-white/10 hover:text-zinc-100 active:cursor-grabbing"
+        >
+          <GripVertical className="h-3.5 w-3.5" />
+        </div>
+
+        <span className="h-4 w-px bg-white/14" aria-hidden="true" />
+
+        {/* Primary Download Action */}
         <button
           type="button"
+          disabled={submitting}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
@@ -203,27 +545,45 @@ export function VideoCornerOverlay({
               defaultDownloadPreferences(target.kind === "video" ? "auto" : "gallery"),
             );
           }}
-          className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-2 focus-visible:outline-accent"
+          className="flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-xs font-semibold text-zinc-50 transition-colors hover:bg-blue-600 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
         >
-          {justQueued ? (
+          {submitting ? (
             <>
-              <Check className="h-3.5 w-3.5 text-success" />
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-blue-400" />
+              <span>Sending...</span>
+            </>
+          ) : justQueued ? (
+            <>
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
               <span>{t.overlayQueued}</span>
+            </>
+          ) : connState === "online_unpaired" ? (
+            <>
+              <KeyRound className="h-3.5 w-3.5 text-amber-400" />
+              <span>{t.pairBridge}</span>
             </>
           ) : (
             <>
-              <Download className="h-3.5 w-3.5 text-accent group-hover:text-current" />
+              <span className="flex h-5 w-5 items-center justify-center rounded-md bg-blue-500/25 text-blue-300">
+                <Download className="h-3.5 w-3.5" />
+              </span>
               <span>
                 {target.kind === "video"
                   ? t.overlayDownloadVideo
                   : t.overlayDownloadMedia}
               </span>
+              {target.qualityHint && (
+                <span className="rounded bg-white/14 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-zinc-200">
+                  {target.qualityHint}
+                </span>
+              )}
             </>
           )}
         </button>
 
-        <span className="h-4 w-px bg-separator" aria-hidden="true" />
+        <span className="h-4 w-px bg-white/14" aria-hidden="true" />
 
+        {/* Quality & Stream Inspector Dropdown Trigger */}
         <button
           type="button"
           aria-label="Download quality and stream options"
@@ -233,29 +593,47 @@ export function VideoCornerOverlay({
             e.stopPropagation();
             setMenuOpen((prev) => !prev);
           }}
-          className="flex items-center justify-center px-2 py-1.5 text-muted transition-colors hover:bg-surface-secondary hover:text-foreground focus-visible:outline-2 focus-visible:outline-accent"
+          className="flex h-full cursor-pointer items-center justify-center px-2 text-zinc-300 transition-colors hover:bg-white/12 hover:text-white"
         >
           <ChevronDown
-            className={`h-3.5 w-3.5 transition-transform ${menuOpen ? "rotate-180" : ""}`}
+            className={`h-3.5 w-3.5 transition-transform duration-150 ${
+              menuOpen ? "rotate-180" : ""
+            }`}
           />
+        </button>
+
+        <span className="h-4 w-px bg-white/14" aria-hidden="true" />
+
+        {/* Dismiss on This Video */}
+        <button
+          type="button"
+          title="Hide button on this video"
+          aria-label="Hide button on this video"
+          onClick={dismissCurrentVideo}
+          className="flex h-full cursor-pointer items-center justify-center px-1.5 text-zinc-400 transition-colors hover:bg-red-500/25 hover:text-red-200"
+        >
+          <X className="h-3 w-3" />
         </button>
       </div>
 
-      {/* Quick Quality, Audio & Direct Stream URL Dropdown */}
+      {/* Viewport-fitted Quality, Audio & Direct Stream URL Dropdown */}
       {menuOpen && (
         <div
           role="menu"
-          className={`mt-1.5 flex w-56 flex-col gap-0.5 rounded-xl border border-border bg-overlay/96 p-1.5 text-xs text-overlay-foreground shadow-overlay backdrop-blur-md ${
-            coords.alignRight ? "ml-auto" : "mr-auto"
-          }`}
+          style={{
+            position: "absolute",
+            ...(pos.openUpward ? { bottom: "40px" } : { top: "40px" }),
+            ...(pos.alignRight ? { right: 0 } : { left: 0 }),
+          }}
+          className="z-[2147483645] flex w-56 flex-col gap-0.5 rounded-xl border border-white/16 bg-zinc-950/96 p-1.5 text-xs text-zinc-100 shadow-2xl backdrop-blur-md"
         >
           <button
             type="button"
             role="menuitem"
             onClick={() => void triggerDownload(defaultDownloadPreferences("auto"))}
-            className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-surface-secondary"
+            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
           >
-            <Film className="h-3.5 w-3.5 text-accent" />
+            <Film className="h-3.5 w-3.5 text-blue-400" />
             <span>{t.overlayBestAuto}</span>
           </button>
 
@@ -271,9 +649,9 @@ export function VideoCornerOverlay({
                     video_container: "mp4",
                   })
                 }
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-surface-secondary"
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
               >
-                <Film className="h-3.5 w-3.5 text-muted" />
+                <Film className="h-3.5 w-3.5 text-zinc-400" />
                 <span>{t.overlayMp41080}</span>
               </button>
 
@@ -287,9 +665,9 @@ export function VideoCornerOverlay({
                     video_container: "mp4",
                   })
                 }
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-surface-secondary"
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
               >
-                <Film className="h-3.5 w-3.5 text-muted" />
+                <Film className="h-3.5 w-3.5 text-zinc-400" />
                 <span>{t.overlayMp4720}</span>
               </button>
 
@@ -297,9 +675,9 @@ export function VideoCornerOverlay({
                 type="button"
                 role="menuitem"
                 onClick={() => void triggerDownload(defaultDownloadPreferences("audio"))}
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-surface-secondary"
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
               >
-                <Music className="h-3.5 w-3.5 text-muted" />
+                <Music className="h-3.5 w-3.5 text-zinc-400" />
                 <span>{t.overlayAudioOnly}</span>
               </button>
 
@@ -307,15 +685,15 @@ export function VideoCornerOverlay({
                 type="button"
                 role="menuitem"
                 onClick={() => void triggerDownload(defaultDownloadPreferences("video_mute"))}
-                className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-foreground transition-colors hover:bg-surface-secondary"
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
               >
-                <VolumeX className="h-3.5 w-3.5 text-muted" />
+                <VolumeX className="h-3.5 w-3.5 text-zinc-400" />
                 <span>{t.modeMute}</span>
               </button>
             </>
           )}
 
-          <div className="my-1 h-px bg-separator" />
+          <div className="my-1 h-px bg-white/12" />
 
           <button
             type="button"
@@ -324,7 +702,7 @@ export function VideoCornerOverlay({
               setMenuOpen(false);
               onInspect(target.postUrl);
             }}
-            className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-accent transition-colors hover:bg-accent/10"
+            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-blue-400 transition-colors hover:bg-blue-500/15"
           >
             <Search className="h-3.5 w-3.5" />
             <span>{t.overlayInspectUrls}</span>
@@ -334,10 +712,11 @@ export function VideoCornerOverlay({
             type="button"
             role="menuitem"
             onClick={() => {
-              onToggleCorner();
+              customDragOffsetRef.current = null;
+              onSetCorner(corner === "top-right" ? "top-left" : "top-right");
               setMenuOpen(false);
             }}
-            className="flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-muted transition-colors hover:bg-surface-secondary hover:text-foreground"
+            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-300 transition-colors hover:bg-white/10 hover:text-white"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
             <span>{t.overlaySwitchCorner}</span>

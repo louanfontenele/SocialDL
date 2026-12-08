@@ -4,11 +4,12 @@ use sha2::{Digest, Sha256};
 use socialdl_core::config::{AppConfig, AppDirectories, UpdateChannel};
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{DependencyInfo, DependencySource, DiscoveredCandidate};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::time::Duration;
+use std::sync::Mutex;
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::process::Command;
 
 pub const MANAGED_TOOLS: &[&str] = &["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"];
@@ -48,6 +49,7 @@ struct GithubAsset {
 pub struct DependencyManager {
     dirs: AppDirectories,
     http: Client,
+    version_cache: Mutex<HashMap<String, Option<String>>>,
 }
 
 impl DependencyManager {
@@ -59,7 +61,11 @@ impl DependencyManager {
             .build()
             .map_err(|e| SocialDlError::Config(format!("HTTP client init failed: {e}")))?;
 
-        Ok(Self { dirs, http })
+        Ok(Self {
+            dirs,
+            http,
+            version_cache: Mutex::new(HashMap::new()),
+        })
     }
 
     pub fn active_tools_dir(&self) -> &Path {
@@ -184,7 +190,7 @@ impl DependencyManager {
         let mut selected: Option<(String, Option<String>, DependencySource)> = None;
 
         for (path, source) in raw_candidates {
-            let version = probe_tool_version(name, &path).await;
+            let version = self.probe_tool_version_cached(name, &path).await;
             let path_str = path.to_string_lossy().to_string();
             if version.is_some() && selected.is_none() {
                 selected = Some((path_str.clone(), version.clone(), source));
@@ -419,7 +425,8 @@ impl DependencyManager {
             }
         };
 
-        let verified_version = probe_tool_version(tool, &installed_path)
+        let verified_version = self
+            .probe_tool_version_cached(tool, &installed_path)
             .await
             .unwrap_or_else(|| normalize_version_tag(&release.tag_name));
 
@@ -615,6 +622,34 @@ impl DependencyManager {
         }
         file.sync_all()?;
         Ok(hex::encode(hasher.finalize()))
+    }
+
+    pub async fn probe_tool_version_cached(
+        &self,
+        name: &str,
+        binary_path: &Path,
+    ) -> Option<String> {
+        let mtime_secs = std::fs::metadata(binary_path)
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let cache_key = format!("{}|{}|{}", name, binary_path.to_string_lossy(), mtime_secs);
+
+        if let Ok(guard) = self.version_cache.lock()
+            && let Some(cached) = guard.get(&cache_key)
+        {
+            return cached.clone();
+        }
+
+        let probed = probe_tool_version(name, binary_path).await;
+        if probed.is_some()
+            && let Ok(mut guard) = self.version_cache.lock()
+        {
+            guard.insert(cache_key, probed.clone());
+        }
+        probed
     }
 }
 
@@ -1000,6 +1035,30 @@ fn known_system_tool_dirs() -> Vec<PathBuf> {
             let base = PathBuf::from(local_app);
             dirs.push(base.join("Microsoft").join("WinGet").join("Links"));
             dirs.push(base.join("Programs").join("SocialDL").join("tools"));
+
+            // Also scan WinGet Packages directories directly because WinGet Links use NTFS
+            // reparse aliases that may not appear in fresh subshells or non-PATH launches.
+            let winget_pkgs = base.join("Microsoft").join("WinGet").join("Packages");
+            if let Ok(entries) = std::fs::read_dir(&winget_pkgs) {
+                for entry in entries.flatten() {
+                    let pkg_dir = entry.path();
+                    if pkg_dir.is_dir() {
+                        dirs.push(pkg_dir.clone());
+                        if let Ok(sub_entries) = std::fs::read_dir(&pkg_dir) {
+                            for sub in sub_entries.flatten() {
+                                let sub_path = sub.path();
+                                if sub_path.is_dir() {
+                                    dirs.push(sub_path.clone());
+                                    let bin_sub = sub_path.join("bin");
+                                    if bin_sub.is_dir() {
+                                        dirs.push(bin_sub);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
         if let Some(user_profile) = std::env::var_os("USERPROFILE") {
             let base = PathBuf::from(user_profile);
@@ -1049,7 +1108,9 @@ pub async fn probe_tool_version(name: &str, binary_path: &Path) -> Option<String
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let output = tokio::time::timeout(Duration::from_secs(5), cmd.output())
+    // Standalone PyInstaller binaries on Windows (such as yt-dlp.exe) unpack Python DLLs
+    // into %TEMP%\_MEI* on cold runs and trigger Windows Defender scanning (6-18s).
+    let output = tokio::time::timeout(Duration::from_secs(25), cmd.output())
         .await
         .ok()?
         .ok()?;

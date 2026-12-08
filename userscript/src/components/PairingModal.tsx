@@ -1,14 +1,13 @@
-import { Button, Chip, Input, Label, Modal, TextField } from "@heroui/react";
 import { KeyRound, ShieldCheck, Terminal } from "lucide-react";
 import React, { useState } from "react";
 import { BridgeApiError } from "../api/client";
 import type { ErrorExplanation } from "../api/types";
 import type { TranslationDictionary } from "../i18n/translations";
+import { SdlButton, SdlChip, SdlModal } from "./ShadowPrimitives";
 
 interface PairingModalProps {
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  portalContainer: HTMLElement | null;
   port: number;
   onChangePort: (port: number) => Promise<void>;
   onPairSubmit: (code: string) => Promise<void>;
@@ -18,7 +17,6 @@ interface PairingModalProps {
 export function PairingModal({
   isOpen,
   onOpenChange,
-  portalContainer,
   port,
   onChangePort,
   onPairSubmit,
@@ -60,109 +58,92 @@ export function PairingModal({
     }
   };
 
-  if (!portalContainer) return null;
-
   return (
-    <Modal>
-      <Modal.Backdrop
-        isOpen={isOpen}
-        onOpenChange={onOpenChange}
-        UNSTABLE_portalContainer={portalContainer}
-      >
-        <Modal.Container placement="center" size="md">
-          <Modal.Dialog className="border border-border bg-overlay text-overlay-foreground shadow-overlay">
-            <Modal.CloseTrigger />
-            <Modal.Header className="flex flex-col items-start gap-2">
-              <div className="flex items-center gap-2">
-                <Chip color="accent" size="sm" variant="soft">
-                  <ShieldCheck className="mr-1 inline h-3.5 w-3.5" />
-                  Loopback Security
-                </Chip>
-                <Chip size="sm" variant="secondary">
-                  127.0.0.1:{port}
-                </Chip>
-              </div>
-              <Modal.Heading className="text-lg font-semibold text-foreground">
-                {t.pairingTitle}
-              </Modal.Heading>
-              <p className="text-xs leading-relaxed text-muted">{t.pairingSubtitle}</p>
-            </Modal.Header>
+    <SdlModal
+      isOpen={isOpen}
+      onClose={() => onOpenChange(false)}
+      title={t.pairingTitle}
+      headerExtra={
+        <div className="mb-2 flex items-center gap-2">
+          <SdlChip color="accent">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            Loopback Security
+          </SdlChip>
+          <SdlChip>127.0.0.1:{port}</SdlChip>
+        </div>
+      }
+      footer={
+        <div className="flex justify-end gap-2">
+          <SdlButton variant="tertiary" onClick={() => onOpenChange(false)}>
+            {t.cancel}
+          </SdlButton>
+          <SdlButton
+            variant="primary"
+            disabled={submitting || code.trim().length < 4}
+            onClick={(e) => void handleSubmit(e as unknown as React.FormEvent)}
+          >
+            <KeyRound className="h-3.5 w-3.5" />
+            {submitting ? "Verifying..." : t.pairingConnect}
+          </SdlButton>
+        </div>
+      }
+    >
+      <form onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-4">
+        <p className="text-xs leading-relaxed text-muted">{t.pairingSubtitle}</p>
 
-            <form onSubmit={handleSubmit}>
-              <Modal.Body className="flex flex-col gap-4">
-                <TextField
-                  className="w-full"
-                  name="pairingCode"
-                  value={code}
-                  onChange={setCode}
-                  isRequired
-                >
-                  <Label className="text-xs font-medium text-foreground">
-                    {t.pairingCodeLabel}
-                  </Label>
-                  <Input
-                    autoFocus
-                    className="font-mono tracking-widest uppercase"
-                    placeholder={t.pairingPlaceholder}
-                  />
-                </TextField>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-foreground">
+            {t.pairingCodeLabel} <span className="text-danger">*</span>
+          </span>
+          <input
+            data-autofocus="true"
+            type="text"
+            value={code}
+            onChange={(e) => setCode(e.target.value.toUpperCase())}
+            placeholder={t.pairingPlaceholder}
+            autoComplete="off"
+            spellCheck={false}
+            className="h-10 w-full rounded-xl border border-border bg-surface-secondary px-3 font-mono text-sm tracking-widest text-foreground uppercase placeholder:text-muted focus:border-accent focus:outline-2 focus:outline-accent/30"
+          />
+        </label>
 
-                <TextField
-                  className="w-full"
-                  name="bridgePort"
-                  value={portInput}
-                  onChange={setPortInput}
-                >
-                  <Label className="text-xs font-medium text-muted">{t.settingsPort}</Label>
-                  <Input className="font-mono text-sm" placeholder="9847" />
-                </TextField>
+        <label className="flex flex-col gap-1.5">
+          <span className="text-xs font-medium text-muted">{t.settingsPort}</span>
+          <input
+            type="number"
+            min={1024}
+            max={65535}
+            value={portInput}
+            onChange={(e) => setPortInput(e.target.value)}
+            placeholder="9847"
+            className="h-9 w-full rounded-xl border border-border bg-surface-secondary px-3 font-mono text-xs text-foreground placeholder:text-muted focus:border-accent focus:outline-2 focus:outline-accent/30"
+          />
+        </label>
 
-                <div className="flex items-center gap-2 rounded-xl bg-surface-secondary p-3 text-xs text-muted">
-                  <Terminal className="h-4 w-4 shrink-0 text-foreground" />
-                  <span>{t.pairingHintCli}</span>
-                </div>
+        <div className="flex items-center gap-2 rounded-xl border border-border/60 bg-surface-secondary p-3 text-xs text-muted">
+          <Terminal className="h-4 w-4 shrink-0 text-foreground" />
+          <span>{t.pairingHintCli}</span>
+        </div>
 
-                {error && (
-                  <div
-                    role="alert"
-                    className="flex flex-col gap-1 rounded-xl border border-danger/30 bg-danger/10 p-3 text-xs text-foreground"
-                  >
-                    <div className="font-semibold text-danger">
-                      [{error.code}] {error.message}
-                    </div>
-                    <div className="text-muted">
-                      <strong>Cause:</strong> {error.possible_cause}
-                    </div>
-                    <div className="text-foreground">
-                      <strong>Fix:</strong> {error.remediation}
-                    </div>
-                  </div>
-                )}
-              </Modal.Body>
+        {error && (
+          <div
+            role="alert"
+            className="flex flex-col gap-1 rounded-xl border border-danger/30 bg-danger/10 p-3 text-xs text-foreground"
+          >
+            <div className="font-semibold text-danger">
+              [{error.code}] {error.message}
+            </div>
+            <div className="text-muted">
+              <strong>Cause:</strong> {error.possible_cause}
+            </div>
+            <div className="text-foreground">
+              <strong>Fix:</strong> {error.remediation}
+            </div>
+          </div>
+        )}
 
-              <Modal.Footer className="flex justify-end gap-2">
-                <Button
-                  type="button"
-                  variant="tertiary"
-                  size="sm"
-                  onPress={() => onOpenChange(false)}
-                >
-                  {t.cancel}
-                </Button>
-                <Button
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  isDisabled={submitting || code.trim().length < 4}
-                >
-                  <KeyRound className="mr-1.5 h-3.5 w-3.5" />
-                  {submitting ? "Verifying..." : t.pairingConnect}
-                </Button>
-              </Modal.Footer>
-            </form>
-          </Modal.Dialog>
-        </Modal.Container>
-      </Modal.Backdrop>
-    </Modal>
+        <button type="submit" className="hidden" aria-hidden="true" />
+      </form>
+    </SdlModal>
   );
 }

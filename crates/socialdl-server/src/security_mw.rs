@@ -144,7 +144,18 @@ pub async fn security_guard_middleware(
             || *origin == format!("http://localhost:{port}")
             || *origin == format!("http://[::1]:{port}");
 
-        if PlatformRegistry::is_authorized_origin(origin) || is_loopback_origin {
+        // Violentmonkey, Tampermonkey, and Greasemonkey execute GM_xmlhttpRequest from their
+        // privileged browser extension background context, which attaches an unspoofable
+        // `chrome-extension://`, `moz-extension://`, or `safari-web-extension://` Origin header.
+        let is_browser_extension_origin = origin.starts_with("chrome-extension://")
+            || origin.starts_with("moz-extension://")
+            || origin.starts_with("safari-web-extension://")
+            || origin.starts_with("edge-extension://");
+
+        if PlatformRegistry::is_authorized_origin(origin)
+            || is_loopback_origin
+            || is_browser_extension_origin
+        {
             approved_cors_origin = HeaderValue::from_str(origin).ok();
         } else {
             return error_to_response(SocialDlError::SecurityViolation(format!(

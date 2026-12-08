@@ -280,23 +280,29 @@ mod tests {
             .unwrap();
         assert_eq!(evil_origin.status(), 403);
 
-        // 4. Authorized social media origin gets exact CORS reflection (never '*')
-        let yt_origin = client
-            .get(format!("{base}/api/v1/health"))
-            .header("Origin", "https://www.youtube.com")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(yt_origin.status(), 200);
-        assert_eq!(
-            yt_origin
-                .headers()
-                .get("access-control-allow-origin")
-                .unwrap()
-                .to_str()
-                .unwrap(),
-            "https://www.youtube.com"
-        );
+        // 4. Authorized social media origin AND Userscript extension origins get exact CORS reflection (never '*')
+        for allowed_origin in [
+            "https://www.youtube.com",
+            "chrome-extension://jinjaccalgkegednnccohejagnlnfdag",
+            "moz-extension://12345678-1234-1234-1234-1234567890ab",
+        ] {
+            let ok_origin = client
+                .get(format!("{base}/api/v1/health"))
+                .header("Origin", allowed_origin)
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(ok_origin.status(), 200);
+            assert_eq!(
+                ok_origin
+                    .headers()
+                    .get("access-control-allow-origin")
+                    .unwrap()
+                    .to_str()
+                    .unwrap(),
+                allowed_origin
+            );
+        }
 
         // 5. CSRF defense: POST with browser Origin but no X-SocialDL-Client or Authorization is rejected 403
         let csrf_post = client

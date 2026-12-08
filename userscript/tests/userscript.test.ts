@@ -6,6 +6,7 @@ import { prepareShadowDomStyles } from "../src/core/shadowStyles";
 import {
   detectHoveredMediaAtPoint,
   detectPlatformForHost,
+  getVideoQualityHint,
   startContextualMediaDetector,
 } from "../src/platforms/detector";
 
@@ -66,7 +67,7 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     document.body.innerHTML = `
       <article data-testid="tweet">
         <div data-testid="tweetPhoto"></div>
-        <a href="https://x.com/testuser/status/1234567890">time</a>
+        <a href="https://x.com/testuser/status/1234567890"><time>now</time></a>
         <div role="group"></div>
       </article>
     `;
@@ -124,5 +125,58 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
 
     // Coordinates outside the video bounding box must return null
     expect(detectHoveredMediaAtPoint(50, 50, document.body)).toBeNull();
+  });
+
+  it("detects TikTok For You feed opacity:0 canvas-rendered videos and xgwrapper IDs accurately", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1440, writable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, writable: true });
+    Object.defineProperty(window, "location", {
+      value: new URL("https://www.tiktok.com/foryou"),
+      writable: true,
+    });
+
+    document.body.innerHTML = `
+      <div role="feed">
+        <div class="feed-item-1">
+          <div id="xgwrapper-0-7481234567890123456">
+            <video id="tt-vid-1" style="opacity: 0"></video>
+            <canvas id="tt-canvas-1" style="opacity: 1"></canvas>
+          </div>
+        </div>
+        <div class="feed-item-2">
+          <div id="xgwrapper-0-7489999999999999999">
+            <video id="tt-vid-2"></video>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const box1 = {
+      left: 400,
+      top: 80,
+      right: 820,
+      bottom: 820,
+      width: 420,
+      height: 740,
+      x: 400,
+      y: 80,
+      toJSON: () => ({}),
+    } as DOMRect;
+
+    const xg1 = document.getElementById("xgwrapper-0-7481234567890123456")!;
+    const vid1 = document.getElementById("tt-vid-1") as HTMLVideoElement;
+    const canvas1 = document.getElementById("tt-canvas-1")!;
+    xg1.getBoundingClientRect = () => box1;
+    vid1.getBoundingClientRect = () => box1;
+    canvas1.getBoundingClientRect = () => box1;
+    Object.defineProperty(vid1, "videoWidth", { value: 1080 });
+    Object.defineProperty(vid1, "videoHeight", { value: 1920 });
+
+    expect(getVideoQualityHint(vid1)).toBe("1080p");
+
+    const hit = detectHoveredMediaAtPoint(550, 300, canvas1);
+    expect(hit).not.toBeNull();
+    expect(hit?.postUrl).toBe("https://www.tiktok.com/@_/video/7481234567890123456");
+    expect(hit?.qualityHint).toBe("1080p");
   });
 });

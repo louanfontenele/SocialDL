@@ -10,6 +10,9 @@ export interface PlatformAdapterSpec {
   isMediaPageUrl: (url: URL) => boolean;
 }
 
+const AD_MEDIA_HOST_RE =
+  /(?:^|\.)(?:doubleclick\.net|googlesyndication\.com|googleadservices\.com|imasdk\.googleapis\.com|2mdn\.net)$/i;
+
 export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
   {
     id: "youtube",
@@ -17,10 +20,10 @@ export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
     matchHost: (h) => h === "youtube.com" || h.endsWith(".youtube.com") || h === "youtu.be",
     containerSelector:
       "ytd-watch-metadata #top-level-buttons-computed, ytd-reel-player-overlay-renderer #actions",
-    resolvePostUrl: () => window.location.href,
+    resolvePostUrl: (el) => resolveYouTubeUrlFromScope(el) ?? resolveCurrentPageMediaUrl(),
     isMediaPageUrl: (u) =>
       u.hostname === "youtu.be" ||
-      u.pathname.startsWith("/watch") ||
+      (u.pathname.startsWith("/watch") && u.searchParams.has("v")) ||
       u.pathname.startsWith("/shorts/") ||
       u.pathname.startsWith("/live/"),
   },
@@ -29,16 +32,7 @@ export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
     name: "Instagram",
     matchHost: (h) => h === "instagram.com" || h.endsWith(".instagram.com"),
     containerSelector: "article section",
-    resolvePostUrl: (el) => {
-      const article = el.closest("article");
-      const link = article?.querySelector<HTMLAnchorElement>(
-        'a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"]',
-      );
-      if (link?.href) return link.href;
-      return /\/(p|reel|reels|stories)\//.test(window.location.pathname)
-        ? window.location.href
-        : null;
-    },
+    resolvePostUrl: (el) => resolveInstagramUrlFromScope(el) ?? resolveCurrentPageMediaUrl(),
     isMediaPageUrl: (u) => /\/(p|reel|reels|stories|tv)\//.test(u.pathname),
   },
   {
@@ -47,20 +41,7 @@ export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
     matchHost: (h) =>
       h === "x.com" || h.endsWith(".x.com") || h === "twitter.com" || h.endsWith(".twitter.com"),
     containerSelector: 'article[data-testid="tweet"] div[role="group"]',
-    resolvePostUrl: (el) => {
-      const tweet = el.closest('article[data-testid="tweet"]');
-      if (!tweet) return null;
-      const hasMedia = tweet.querySelector(
-        '[data-testid="tweetPhoto"], [data-testid="videoPlayer"], video',
-      );
-      if (!hasMedia && !window.location.pathname.includes("/status/")) return null;
-      const statusLink = tweet.querySelector<HTMLAnchorElement>('a[href*="/status/"]');
-      if (statusLink?.href) {
-        const m = statusLink.href.match(/https:\/\/[^/]+\/[^/]+\/status\/\d+/);
-        return m ? m[0] : statusLink.href;
-      }
-      return window.location.pathname.includes("/status/") ? window.location.href : null;
-    },
+    resolvePostUrl: (el) => resolveTwitterUrlFromScope(el) ?? resolveCurrentPageMediaUrl(),
     isMediaPageUrl: (u) => /\/status\/\d+/.test(u.pathname),
   },
   {
@@ -69,31 +50,16 @@ export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
     matchHost: (h) => h === "tiktok.com" || h.endsWith(".tiktok.com"),
     containerSelector:
       '[data-e2e="browse-video"], [data-e2e="recommend-list-item-container"] section',
-    resolvePostUrl: (el) => {
-      const item = el.closest('[data-e2e="recommend-list-item-container"]');
-      const link = item?.querySelector<HTMLAnchorElement>(
-        'a[href*="/video/"], a[href*="/photo/"]',
-      );
-      if (link?.href) return link.href;
-      return /\/(video|photo)\/\d+/.test(window.location.pathname) ? window.location.href : null;
-    },
-    isMediaPageUrl: (u) => /\/(video|photo)\/\d+/.test(u.pathname) || u.hostname === "vm.tiktok.com",
+    resolvePostUrl: (el) => resolveTikTokUrlFromScope(el) ?? resolveCurrentPageMediaUrl(),
+    isMediaPageUrl: (u) =>
+      /\/(?:video|photo)\/\d+/.test(u.pathname) || u.hostname === "vm.tiktok.com",
   },
   {
     id: "reddit",
     name: "Reddit",
     matchHost: (h) => h === "reddit.com" || h.endsWith(".reddit.com") || h === "redd.it",
     containerSelector: "shreddit-post, [data-testid='post-container']",
-    resolvePostUrl: (el) => {
-      const permalink = el.getAttribute("permalink") || el.getAttribute("content-href");
-      if (permalink) {
-        return permalink.startsWith("http")
-          ? permalink
-          : `${window.location.origin}${permalink}`;
-      }
-      const link = el.querySelector<HTMLAnchorElement>('a[href*="/comments/"]');
-      return link?.href ?? (window.location.pathname.includes("/comments/") ? window.location.href : null);
-    },
+    resolvePostUrl: (el) => resolveRedditUrlFromScope(el) ?? resolveCurrentPageMediaUrl(),
     isMediaPageUrl: (u) => u.pathname.includes("/comments/") || u.pathname.includes("/gallery/"),
   },
   {
@@ -131,7 +97,8 @@ export const PLATFORM_ADAPTERS: PlatformAdapterSpec[] = [
     id: "tumblr",
     name: "Tumblr",
     matchHost: (h) => h === "tumblr.com" || h.endsWith(".tumblr.com"),
-    isMediaPageUrl: (u) => /\/post\/\d+/.test(u.pathname) || u.pathname.split("/").filter(Boolean).length >= 2,
+    isMediaPageUrl: (u) =>
+      /\/post\/\d+/.test(u.pathname) || u.pathname.split("/").filter(Boolean).length >= 2,
   },
   {
     id: "twitch",
@@ -208,6 +175,275 @@ export function resolveCurrentPageMediaUrl(): string | null {
   }
 }
 
+/**
+ * Walks up from an element through parent elements (piercing Shadow DOM hosts) while stopping
+ * before multi-video feed wrappers (`role="feed"` or containers holding multiple distinct videos)
+ * so adjacent feed items never steal each other's post URL.
+ */
+function walkNearestPostScope(
+  startEl: Element,
+  extractor: (scope: Element) => string | null,
+): string | null {
+  let node: Element | null = startEl;
+  for (let depth = 0; node && depth < 15; depth++) {
+    if (node === document.body || node === document.documentElement) break;
+    if (depth > 0 && node.getAttribute("role") === "feed") break;
+    if (depth > 1 && hasMultipleDistinctVideos(node)) break;
+
+    const resolved = extractor(node);
+    if (resolved) return resolved;
+
+    if (node.parentElement) {
+      node = node.parentElement;
+    } else {
+      const root = node.getRootNode();
+      node = root instanceof ShadowRoot ? root.host : null;
+    }
+  }
+  return null;
+}
+
+function hasMultipleDistinctVideos(container: Element): boolean {
+  const vids = container.querySelectorAll("video");
+  if (vids.length <= 1) return false;
+  let visibleCount = 0;
+  for (const v of vids) {
+    const r = v.getBoundingClientRect();
+    if (r.width >= 100 && r.height >= 100) {
+      visibleCount++;
+      if (visibleCount > 1) return true;
+    }
+  }
+  return vids.length > 2;
+}
+
+function extractTikTokXgWrapperId(scope: Element): string | null {
+  if (scope.id?.startsWith("xgwrapper-")) {
+    const m = scope.id.match(/^xgwrapper-\d+-(\d{15,})$/);
+    if (m?.[1]) return m[1];
+  }
+  const child = scope.querySelector('[id^="xgwrapper-"]');
+  if (child?.id) {
+    const m = child.id.match(/^xgwrapper-\d+-(\d{15,})$/);
+    if (m?.[1]) return m[1];
+  }
+  return null;
+}
+
+function resolveTikTokUrlFromScope(startEl: Element): string | null {
+  // Direct ancestor check for TikTok's xgplayer wrapper (`xgwrapper-0-7481234567890123456`)
+  const directXg = startEl.closest?.('[id^="xgwrapper-"]');
+  if (directXg?.id) {
+    const m = directXg.id.match(/^xgwrapper-\d+-(\d{15,})$/);
+    if (m?.[1]) {
+      // Also check if a sibling/parent post card has the full `/@author/video/<id>` link
+      const withAuthor = walkNearestPostScope(directXg, (scope) => {
+        for (const a of scope.querySelectorAll<HTMLAnchorElement>(
+          'a[href*="/video/"], a[href*="/photo/"]',
+        )) {
+          if (a.href.includes(m[1]!)) {
+            const clean = a.href.match(
+              /https?:\/\/(?:www\.|m\.)?tiktok\.com\/@[^/?#]+\/(?:video|photo)\/\d+/i,
+            );
+            return clean ? clean[0] : a.href.split("?")[0]!;
+          }
+        }
+        return null;
+      });
+      return withAuthor ?? `https://www.tiktok.com/@_/video/${m[1]}`;
+    }
+  }
+
+  const fromWalk = walkNearestPostScope(startEl, (scope) => {
+    for (const a of scope.querySelectorAll<HTMLAnchorElement>(
+      'a[href*="/video/"], a[href*="/photo/"]',
+    )) {
+      const m = a.href.match(
+        /https?:\/\/(?:www\.|m\.)?tiktok\.com\/@[^/?#]+\/(?:video|photo)\/\d+/i,
+      );
+      if (m) return m[0];
+    }
+
+    const xgId = extractTikTokXgWrapperId(scope);
+    if (xgId) {
+      return `https://www.tiktok.com/@_/video/${xgId}`;
+    }
+
+    return null;
+  });
+
+  if (fromWalk) return fromWalk;
+
+  if (/\/(?:video|photo)\/\d+/.test(window.location.pathname)) {
+    return window.location.href.split("?")[0]!;
+  }
+  return null;
+}
+
+function parseYouTubeVideoRef(href: string): { id: string; isShort: boolean } | null {
+  try {
+    const u = new URL(href, window.location.origin);
+    if (u.hostname === "youtu.be") {
+      const id = u.pathname.slice(1).split("/")[0];
+      return id && /^[\w-]{11}$/.test(id) ? { id, isShort: false } : null;
+    }
+    const shortsMatch = u.pathname.match(/^\/shorts\/([\w-]{11})/);
+    if (shortsMatch?.[1]) return { id: shortsMatch[1], isShort: true };
+    const liveMatch = u.pathname.match(/^\/live\/([\w-]{11})/);
+    if (liveMatch?.[1]) return { id: liveMatch[1], isShort: false };
+    if (u.pathname === "/watch") {
+      const v = u.searchParams.get("v");
+      if (v && /^[\w-]{11}$/.test(v)) return { id: v, isShort: false };
+    }
+  } catch {
+    // Ignore malformed hrefs
+  }
+  return null;
+}
+
+function resolveYouTubeUrlFromScope(startEl: Element): string | null {
+  // 1. Shorts active reel item
+  const reelRenderer = startEl.closest("ytd-reel-video-renderer");
+  if (reelRenderer) {
+    const shortLink = reelRenderer.querySelector<HTMLAnchorElement>('a[href*="/shorts/"]');
+    const parsed = shortLink ? parseYouTubeVideoRef(shortLink.href) : null;
+    if (parsed) return `https://www.youtube.com/shorts/${parsed.id}`;
+    if (window.location.pathname.startsWith("/shorts/")) {
+      return window.location.href.split("?")[0]!;
+    }
+  }
+
+  // 2. Main watch page player
+  if (startEl.closest("#movie_player, #ytd-player, ytd-watch-flexy")) {
+    const flexyId = document
+      .querySelector("ytd-watch-flexy")
+      ?.getAttribute("video-id");
+    if (flexyId && /^[\w-]{11}$/.test(flexyId)) {
+      return `https://www.youtube.com/watch?v=${flexyId}`;
+    }
+    const current = resolveCurrentPageMediaUrl();
+    if (current) return current;
+  }
+
+  // 3. Feed / inline hover preview card
+  return walkNearestPostScope(startEl, (scope) => {
+    const foundIds = new Map<string, boolean>();
+    for (const a of scope.querySelectorAll<HTMLAnchorElement>(
+      'a[href*="/watch"], a[href*="/shorts/"]',
+    )) {
+      const ref = parseYouTubeVideoRef(a.href);
+      if (ref) foundIds.set(ref.id, ref.isShort);
+      if (foundIds.size > 1) return null;
+    }
+    if (foundIds.size === 1) {
+      const [[id, isShort]] = Array.from(foundIds.entries());
+      return isShort
+        ? `https://www.youtube.com/shorts/${id}`
+        : `https://www.youtube.com/watch?v=${id}`;
+    }
+    return null;
+  });
+}
+
+function resolveInstagramUrlFromScope(startEl: Element): string | null {
+  return walkNearestPostScope(startEl, (scope) => {
+    for (const a of scope.querySelectorAll<HTMLAnchorElement>(
+      'a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/tv/"]',
+    )) {
+      try {
+        const u = new URL(a.href, window.location.origin);
+        const m = u.pathname.match(/\/(p|tv|reels?)\/(?!audio\/)([\w-]{5,})/);
+        if (m?.[1] && m[2]) {
+          const kind = m[1] === "reels" ? "reel" : m[1];
+          return `https://www.instagram.com/${kind}/${m[2]}/`;
+        }
+      } catch {
+        // Ignore invalid URL
+      }
+    }
+    return null;
+  });
+}
+
+function resolveTwitterUrlFromScope(startEl: Element): string | null {
+  return walkNearestPostScope(startEl, (scope) => {
+    // Prefer the tweet's own timestamp anchor so quoted tweets do not collide
+    for (const timeEl of scope.querySelectorAll("time")) {
+      const parentAnchor = timeEl.closest("a");
+      if (parentAnchor?.href) {
+        const m = parentAnchor.href.match(
+          /https?:\/\/(?:[\w.]+\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)/i,
+        );
+        if (m?.[1] && m[2]) return `https://x.com/${m[1]}/status/${m[2]}`;
+      }
+    }
+    for (const a of scope.querySelectorAll<HTMLAnchorElement>('a[href*="/status/"]')) {
+      const m = a.href.match(
+        /https?:\/\/(?:[\w.]+\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)/i,
+      );
+      if (m?.[1] && m[2]) return `https://x.com/${m[1]}/status/${m[2]}`;
+    }
+    return null;
+  });
+}
+
+function resolveFacebookUrlFromScope(startEl: Element): string | null {
+  return walkNearestPostScope(startEl, (scope) => {
+    const directVidId =
+      scope.getAttribute("data-video-id") ??
+      scope.querySelector("[data-video-id]")?.getAttribute("data-video-id");
+    if (directVidId && /^\d{8,}$/.test(directVidId)) {
+      return `https://www.facebook.com/reel/${directVidId}/`;
+    }
+
+    for (const a of scope.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+      try {
+        const u = new URL(a.href, window.location.origin);
+        if (u.hostname === "fb.watch" && u.pathname.length > 1) {
+          return `https://fb.watch${u.pathname}`;
+        }
+        if (
+          /\/(?:reel|videos)\/\d+/.test(u.pathname) ||
+          /\/[^/]+\/videos\/(?:[^/]+\/)?\d+/.test(u.pathname)
+        ) {
+          return `https://www.facebook.com${u.pathname}`;
+        }
+        if (u.pathname.startsWith("/watch") && u.searchParams.get("v")) {
+          return `https://www.facebook.com/watch/?v=${u.searchParams.get("v")}`;
+        }
+      } catch {
+        // Ignore malformed anchor
+      }
+    }
+    return null;
+  });
+}
+
+function resolveRedditUrlFromScope(startEl: Element): string | null {
+  const shreddit = startEl.closest("shreddit-post");
+  if (shreddit) {
+    const permalink =
+      shreddit.getAttribute("permalink") || shreddit.getAttribute("content-href");
+    if (permalink) {
+      return permalink.startsWith("http")
+        ? permalink
+        : `${window.location.origin}${permalink}`;
+    }
+  }
+  return walkNearestPostScope(startEl, (scope) => {
+    const permalink =
+      scope.getAttribute("permalink") || scope.getAttribute("data-permalink");
+    if (permalink) {
+      return permalink.startsWith("http")
+        ? permalink
+        : `${window.location.origin}${permalink}`;
+    }
+    const link = scope.querySelector<HTMLAnchorElement>('a[href*="/comments/"]');
+    if (link?.href) return link.href.split("?")[0]!;
+    return null;
+  });
+}
+
 const CONTEXTUAL_PILL_CSS = `
 :host {
   display: inline-flex;
@@ -273,7 +509,10 @@ export function startContextualMediaDetector(callbacks: {
   let lastHref = window.location.href;
 
   const scanCandidateRoot = (root: ParentNode) => {
-    if (!adapter?.containerSelector || !adapter.resolvePostUrl) return;
+    // Skip inline action-bar pills on TikTok because our floating IDM-style video corner button handles TikTok cleanly without shifting action icons
+    if (!adapter?.containerSelector || !adapter.resolvePostUrl || adapter.id === "tiktok") {
+      return;
+    }
     let matches: NodeListOf<Element>;
     try {
       matches = root.querySelectorAll(adapter.containerSelector);
@@ -376,7 +615,7 @@ export function startContextualMediaDetector(callbacks: {
     if (window.location.href !== lastHref) {
       scheduleScan();
     }
-  }, 1200);
+  }, 1000);
 
   return () => {
     observer.disconnect();
@@ -387,12 +626,13 @@ export function startContextualMediaDetector(callbacks: {
   };
 }
 
-
 export interface HoveredMediaTarget {
   element: Element;
+  videoElement?: HTMLVideoElement;
   kind: "video" | "media";
   postUrl: string;
   rect: DOMRect;
+  qualityHint?: string;
 }
 
 const POST_LINK_SELECTORS = [
@@ -419,66 +659,152 @@ export function resolvePostUrlFromMediaElement(mediaEl: Element): string | null 
   const adapter = detectPlatformForHost(window.location.hostname);
   if (!adapter) return null;
 
-  // 1. Reddit custom element attributes
-  const shreddit = mediaEl.closest("shreddit-post");
-  if (shreddit) {
-    const permalink = shreddit.getAttribute("permalink") || shreddit.getAttribute("content-href");
-    if (permalink) {
-      return permalink.startsWith("http")
-        ? permalink
-        : `${window.location.origin}${permalink}`;
+  switch (adapter.id) {
+    case "tiktok":
+      return resolveTikTokUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    case "youtube":
+      return resolveYouTubeUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    case "instagram":
+      return resolveInstagramUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    case "x_twitter":
+      return resolveTwitterUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    case "facebook":
+      return resolveFacebookUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    case "reddit":
+      return resolveRedditUrlFromScope(mediaEl) ?? resolveCurrentPageMediaUrl();
+    default: {
+      const fromScope = walkNearestPostScope(mediaEl, (scope) => {
+        if (adapter.resolvePostUrl) {
+          const viaAdapter = adapter.resolvePostUrl(scope);
+          if (viaAdapter) return viaAdapter;
+        }
+        const link = scope.querySelector<HTMLAnchorElement>(POST_LINK_SELECTORS);
+        return link?.href ?? null;
+      });
+      return fromScope ?? resolveCurrentPageMediaUrl();
     }
   }
-
-  // 2. YouTube watch / shorts / feed card containers
-  if (adapter.id === "youtube") {
-    const ytCard = mediaEl.closest(
-      "ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-reel-item-renderer",
-    );
-    const thumbLink = ytCard?.querySelector<HTMLAnchorElement>(
-      'a#thumbnail[href*="/watch"], a[href*="/shorts/"]',
-    );
-    if (thumbLink?.href) return thumbLink.href;
-    return resolveCurrentPageMediaUrl();
-  }
-
-  // 3. Walk up to enclosing post container (`article`, tweet, feed card) and find its canonical permalink
-  const card = mediaEl.closest(
-    'article, [data-testid="tweet"], [data-e2e="recommend-list-item-container"], [data-testid="post-container"], [role="article"]',
-  );
-  if (card) {
-    if (adapter.resolvePostUrl) {
-      const viaAdapter = adapter.resolvePostUrl(card);
-      if (viaAdapter) return viaAdapter;
-    }
-    const link = card.querySelector<HTMLAnchorElement>(POST_LINK_SELECTORS);
-    if (link?.href) {
-      if (adapter.id === "x_twitter") {
-        const m = link.href.match(/https:\/\/[^/]+\/[^/]+\/status\/\d+/);
-        if (m) return m[0];
-      }
-      return link.href;
-    }
-  }
-
-  // 4. Fallback to current page URL if the current route is itself a valid media page
-  return resolveCurrentPageMediaUrl();
 }
 
 function isUsableMediaRect(rect: DOMRect, minWidth: number, minHeight: number): boolean {
   if (rect.width < minWidth || rect.height < minHeight) return false;
-  // Ensure at least part of the top area of the video is within the visible viewport
   return (
-    rect.bottom > 48 &&
-    rect.top < window.innerHeight - 48 &&
-    rect.right > 64 &&
-    rect.left < window.innerWidth - 64
+    rect.bottom > 44 &&
+    rect.top < window.innerHeight - 44 &&
+    rect.right > 56 &&
+    rect.left < window.innerWidth - 56
   );
 }
 
 /**
+ * Collects all `<video>` elements in the document AND inside open Shadow Roots of custom
+ * web-component players (such as Reddit's `shreddit-player`).
+ */
+export function collectAllDocumentVideos(
+  root: Document | ShadowRoot = document,
+  depth = 0,
+): HTMLVideoElement[] {
+  const result: HTMLVideoElement[] = Array.from(root.querySelectorAll("video"));
+  if (depth >= 5) return result;
+
+  for (const el of root.querySelectorAll("*")) {
+    if (el.id === "socialdl-shadow-host") continue;
+    if (el.localName.includes("-") && el.shadowRoot) {
+      result.push(...collectAllDocumentVideos(el.shadowRoot, depth + 1));
+    }
+  }
+  return result;
+}
+
+/**
+ * On Chromium / Brave, TikTok often draws video frames onto a sibling sharpening `<canvas>`
+ * while setting `<video>` to `opacity: 0`. Checking whether a visible `<canvas>` covers the
+ * transparent `<video>` ensures TikTok's canvas-rendered player is always detected.
+ */
+function isPaintedOverByCanvas(video: HTMLVideoElement, videoRect: DOMRect): boolean {
+  let parent = video.parentElement;
+  for (let i = 0; i < 4 && parent; i++, parent = parent.parentElement) {
+    const parentBox = parent.getBoundingClientRect();
+    if (
+      parentBox.width > videoRect.width * 1.75 ||
+      parentBox.height > videoRect.height * 1.75
+    ) {
+      break;
+    }
+    for (const canvas of parent.querySelectorAll("canvas")) {
+      const cs = window.getComputedStyle(canvas);
+      if (
+        cs.display === "none" ||
+        cs.visibility === "hidden" ||
+        Number(cs.opacity) <= 0.05
+      ) {
+        continue;
+      }
+      const cr = canvas.getBoundingClientRect();
+      if (cr.width >= videoRect.width * 0.5 && cr.height >= videoRect.height * 0.5) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isAdVideoSource(video: HTMLVideoElement): boolean {
+  const src = video.currentSrc || video.src;
+  if (!src || src.startsWith("blob:")) return false;
+  try {
+    const host = new URL(src, window.location.href).hostname;
+    return AD_MEDIA_HOST_RE.test(host);
+  } catch {
+    return false;
+  }
+}
+
+function isEligibleVideoElement(video: HTMLVideoElement, rect: DOMRect): boolean {
+  if (!isUsableMediaRect(rect, 150, 110)) return false;
+  const style = window.getComputedStyle(video);
+  if (style.display === "none" || style.visibility === "hidden") return false;
+  const opacity = Number(style.opacity || "1");
+  if (opacity <= 0.05 && !isPaintedOverByCanvas(video, rect)) {
+    return false;
+  }
+  if (isAdVideoSource(video)) return false;
+  return true;
+}
+
+export function getVideoQualityHint(video: HTMLVideoElement): string | undefined {
+  const w = video.videoWidth || 0;
+  const h = video.videoHeight || 0;
+  if (w === 0 || h === 0) return undefined;
+  const shortSide = Math.min(w, h);
+  if (shortSide >= 2160) return "4K";
+  if (shortSide >= 1440) return "1440p";
+  if (shortSide >= 1080) return "1080p";
+  if (shortSide >= 720) return "720p";
+  if (shortSide >= 480) return "480p";
+  if (shortSide >= 240) return "360p";
+  return undefined;
+}
+
+function resolveVisualPlayerFrame(video: HTMLVideoElement, videoRect: DOMRect): {
+  frameEl: Element;
+  frameRect: DOMRect;
+} {
+  const playerFrame = video.closest(
+    '#movie_player, [data-testid="videoPlayer"], [data-e2e="browse-video"], [data-e2e="feed-video"], [id^="xgwrapper-"], shreddit-player',
+  );
+  if (playerFrame) {
+    const r = playerFrame.getBoundingClientRect();
+    if (isUsableMediaRect(r, 150, 110)) {
+      return { frameEl: playerFrame, frameRect: r };
+    }
+  }
+  return { frameEl: video, frameRect: videoRect };
+}
+
+/**
  * Finds the active `<video>` or player/media element under pointer coordinates `(clientX, clientY)`,
- * piercing transparent click-shield overlays used by YouTube, Instagram Reels, TikTok, X, and Reddit.
+ * piercing transparent click-shield overlays and TikTok canvas wrappers.
  */
 export function detectHoveredMediaAtPoint(
   clientX: number,
@@ -489,50 +815,45 @@ export function detectHoveredMediaAtPoint(
     return null;
   }
 
-  // 1. Check all `<video>` elements (including inside open shadow roots of custom players like shreddit-player)
-  const videos: Element[] = Array.from(document.querySelectorAll("video"));
-  for (const customPlayer of document.querySelectorAll("shreddit-player")) {
-    const innerVid = customPlayer.shadowRoot?.querySelector("video");
-    if (innerVid) videos.push(innerVid);
-    else videos.push(customPlayer);
-  }
+  const videos = collectAllDocumentVideos();
+  let bestVideo: { video: HTMLVideoElement; rect: DOMRect; area: number } | null = null;
 
-  let bestVideo: { el: Element; rect: DOMRect; area: number } | null = null;
   for (const vid of videos) {
     const rect = vid.getBoundingClientRect();
-    if (!isUsableMediaRect(rect, 150, 110)) continue;
+    if (!isEligibleVideoElement(vid, rect)) continue;
+
+    // Expand hit-box slightly around the top edge so moving toward an outside-above pill stays locked
     if (
-      clientX >= rect.left &&
-      clientX <= rect.right &&
-      clientY >= rect.top &&
-      clientY <= rect.bottom
+      clientX >= rect.left - 8 &&
+      clientX <= rect.right + 8 &&
+      clientY >= rect.top - 40 &&
+      clientY <= rect.bottom + 8
     ) {
       const area = rect.width * rect.height;
       if (!bestVideo || area < bestVideo.area) {
-        bestVideo = { el: vid, rect, area };
+        bestVideo = { video: vid, rect, area };
       }
     }
   }
 
   if (bestVideo) {
-    // Prefer the visual player container rect if the video sits inside #movie_player or similar letterboxed frame
-    const playerFrame = bestVideo.el.closest(
-      "#movie_player, [data-testid='videoPlayer'], [data-e2e='browse-video'], shreddit-player",
-    );
-    const finalEl = playerFrame ?? bestVideo.el;
-    const finalRect = finalEl.getBoundingClientRect();
-    const postUrl = resolvePostUrlFromMediaElement(finalEl);
+    const { frameEl, frameRect } = resolveVisualPlayerFrame(bestVideo.video, bestVideo.rect);
+    const postUrl =
+      resolvePostUrlFromMediaElement(bestVideo.video) ??
+      resolvePostUrlFromMediaElement(frameEl);
     if (postUrl) {
       return {
-        element: finalEl,
+        element: frameEl,
+        videoElement: bestVideo.video,
         kind: "video",
         postUrl,
-        rect: isUsableMediaRect(finalRect, 150, 110) ? finalRect : bestVideo.rect,
+        rect: frameRect,
+        qualityHint: getVideoQualityHint(bestVideo.video),
       };
     }
   }
 
-  // 2. Check high-resolution post images / carousels when hovering directly over an article/tweet photo
+  // Fallback: high-resolution post images / carousels when hovering directly over an article/tweet photo
   if (eventTarget instanceof Element) {
     const photoContainer = eventTarget.closest(
       '[data-testid="tweetPhoto"], article img, shreddit-gallery, [data-testid="post-media-container"]',
@@ -554,4 +875,64 @@ export function detectHoveredMediaAtPoint(
   }
 
   return null;
+}
+
+/**
+ * Finds the primary actively playing (or dominant centered) video in the viewport.
+ * Crucial for vertical scroll feeds like TikTok For You, YouTube Shorts, and Instagram Reels
+ * where users scroll with mouse wheel / arrow keys without moving the cursor.
+ */
+export function detectActiveViewportVideo(): HoveredMediaTarget | null {
+  if (typeof document !== "undefined" && document.fullscreenElement) {
+    return null;
+  }
+
+  const videos = collectAllDocumentVideos();
+  const vpCenterX = window.innerWidth / 2;
+  const vpCenterY = window.innerHeight / 2;
+
+  let best: { video: HTMLVideoElement; rect: DOMRect; score: number } | null = null;
+
+  for (const vid of videos) {
+    const rect = vid.getBoundingClientRect();
+    if (!isEligibleVideoElement(vid, rect)) continue;
+
+    // Calculate visible intersection with viewport
+    const visLeft = Math.max(0, rect.left);
+    const visRight = Math.min(window.innerWidth, rect.right);
+    const visTop = Math.max(0, rect.top);
+    const visBottom = Math.min(window.innerHeight, rect.bottom);
+    const visW = Math.max(0, visRight - visLeft);
+    const visH = Math.max(0, visBottom - visTop);
+    const visRatio = (visW * visH) / Math.max(1, rect.width * rect.height);
+    if (visRatio < 0.55) continue;
+
+    const isPlaying = !vid.paused && !vid.ended;
+    const centerX = rect.left + rect.width / 2;
+    const centerY = rect.top + rect.height / 2;
+    const distFromCenter = Math.hypot(centerX - vpCenterX, centerY - vpCenterY);
+
+    // Playing videos close to viewport center win
+    const score = (isPlaying ? 10_000 : 2_000) + visRatio * 1_000 - distFromCenter;
+    if (!best || score > best.score) {
+      best = { video: vid, rect, score };
+    }
+  }
+
+  if (!best) return null;
+
+  const { frameEl, frameRect } = resolveVisualPlayerFrame(best.video, best.rect);
+  const postUrl =
+    resolvePostUrlFromMediaElement(best.video) ??
+    resolvePostUrlFromMediaElement(frameEl);
+  if (!postUrl) return null;
+
+  return {
+    element: frameEl,
+    videoElement: best.video,
+    kind: "video",
+    postUrl,
+    rect: frameRect,
+    qualityHint: getVideoQualityHint(best.video),
+  };
 }

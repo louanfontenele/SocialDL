@@ -68,7 +68,7 @@ impl Default for NetworkConfig {
         Self {
             host: default_host(),
             port: default_port(),
-            enable_ipv6_loopback: false,
+            enable_ipv6_loopback: true,
             requests_per_minute: default_rate_limit(),
         }
     }

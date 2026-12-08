@@ -98,6 +98,13 @@ export interface HttpResponsePayload {
   json<T>(): T;
 }
 
+export function hasPrivilegedGmXhr(): boolean {
+  return (
+    typeof GM_xmlhttpRequest === "function" ||
+    (typeof GM !== "undefined" && typeof GM?.xmlHttpRequest === "function")
+  );
+}
+
 /**
  * Performs an HTTP request to the local loopback Rust Bridge using privileged Userscript XHR
  * when available (bypassing HTTPS->HTTP mixed-content / PNA restrictions on Chromium & Gecko),

@@ -4,6 +4,18 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0] - 2026-12-08
+
+### Added
+- **IDM / MisterDownloadManager-Inspired Draggable Video Download Pill**: Capture-phase pointer tracking, active viewport playing-video lock for vertical feeds (TikTok For You, YouTube Shorts, Instagram Reels), smart outside-above vs. control-avoiding corner placement, 6-dot drag-and-snap handle, live resolution badge (`4K`, `1080p`, `720p`), and per-video dismiss control.
+- **TikTok Canvas & `xgwrapper` Feed Extraction**: Detects `opacity: 0` `<video>` elements rendered via sharpening `<canvas>` overlays in Chromium/Brave and resolves TikTok `xgwrapper-*` feed items without requiring anchor links.
+- **Vertically Draggable Top-Right Launcher Dock**: Movable right-edge status pill with automatic background reconnect probing and 1-click pairing trigger that never overlaps bottom-right video player controls.
+
+### Fixed
+- **Brave + Violentmonkey / Tampermonkey Loopback Connection (`HTTP 403`)**: Allowed browser extension background worker `Origin` headers (`chrome-extension://`, `moz-extension://`, `safari-web-extension://`, `edge-extension://`), enabled dual-stack IPv6 loopback (`[::1]`), and bypassed page-context `window.fetch` SSE when `GM_xmlhttpRequest` is available so Brave Shields never blocks loopback traffic.
+- **Windows `yt-dlp.exe` Detection & WinGet Discovery**: Increased subprocess version-probe timeout to 25s for Windows PyInstaller cold extraction, added `(name, path, mtime)` version caching, and added recursive WinGet `Packages` binary discovery.
+- **Shadow DOM Click, Input & Stacking Context Bugs**: Replaced React Aria `FocusScope` / `usePress` wrappers with Shadow-DOM-native UI primitives (`ShadowPrimitives.tsx`) with keyboard event isolation, removed `#socialdl-root` `transform: translateZ(0)` stacking trap, adopted `CSSStyleSheet` on `document.documentElement` at `z-index: 2147483647 !important`, and reduced Userscript bundle size by 43%.
+
 ## [0.1.0] - 2026-12-08
 
 ### Added

@@ -1,4 +1,4 @@
-import { gmDelete, gmGet, gmHttpRequest, gmSet } from "../core/gm";
+import { gmDelete, gmGet, gmHttpRequest, gmSet, hasPrivilegedGmXhr } from "../core/gm";
 import type {
   AppConfig,
   BridgeEvent,
@@ -17,6 +17,7 @@ const STORAGE_PORT_KEY = "socialdl_bridge_port_v1";
 const STORAGE_THEME_KEY = "socialdl_ui_theme_v1";
 const STORAGE_LANG_KEY = "socialdl_ui_lang_v1";
 const STORAGE_CORNER_KEY = "socialdl_overlay_corner_v1";
+const STORAGE_DOCK_TOP_KEY = "socialdl_dock_top_px_v1";
 
 export type OverlayCornerPref = "top-right" | "top-left" | "disabled";
 
@@ -77,6 +78,14 @@ export class LocalBridgeClient {
 
   async setStoredOverlayCorner(corner: OverlayCornerPref): Promise<void> {
     await gmSet(STORAGE_CORNER_KEY, corner);
+  }
+
+  async getStoredDockTop(): Promise<number> {
+    return gmGet<number>(STORAGE_DOCK_TOP_KEY, 84);
+  }
+
+  async setStoredDockTop(topPx: number): Promise<void> {
+    await gmSet(STORAGE_DOCK_TOP_KEY, Math.max(16, Math.min(2000, Math.round(topPx))));
   }
 
   private baseUrl(): string {
@@ -161,11 +170,14 @@ export class LocalBridgeClient {
   }
 
   async pair(code: string): Promise<void> {
-    const browserHint = navigator.userAgent.includes("Firefox")
-      ? "Firefox"
-      : navigator.userAgent.includes("Edg/")
-        ? "Edge"
-        : "Chromium";
+    const isBrave = "brave" in navigator;
+    const browserHint = isBrave
+      ? "Brave"
+      : navigator.userAgent.includes("Firefox")
+        ? "Firefox"
+        : navigator.userAgent.includes("Edg/")
+          ? "Edge"
+          : "Chromium";
 
     const res = await this.request<{
       token: string;
@@ -331,6 +343,12 @@ export class LocalBridgeClient {
    */
   async connectSseStream(onEvent: (evt: BridgeEvent) => void): Promise<boolean> {
     if (!this.token) return false;
+    // When running inside Violentmonkey / Tampermonkey (especially in Brave where Brave Shields
+    // blocks page-context `window.fetch` to 127.0.0.1), rely on privileged GM_xmlhttpRequest
+    // adaptive polling so zero ERR_BLOCKED_BY_CLIENT errors ever occur.
+    if (hasPrivilegedGmXhr()) {
+      return false;
+    }
     this.stopSse();
 
     const controller = new AbortController();
