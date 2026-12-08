@@ -86,6 +86,14 @@ impl EngineRouter {
         for candidate in std::iter::once(url.platform.preferred_engine)
             .chain(url.platform.fallback_engines.iter().copied())
         {
+            // Skip gallery-dl fallback on explicit TikTok `/video/` URLs (gallery-dl only handles TikTok `/photo/` slideshows)
+            if candidate == EngineKind::GalleryDl
+                && url.platform.id == "tiktok"
+                && url.normalized.path().contains("/video/")
+                && !matches!(mode, DownloadMode::Image | DownloadMode::Gallery)
+            {
+                continue;
+            }
             if !order.contains(&candidate) {
                 match candidate {
                     EngineKind::YtDlp if has_ytdlp => order.push(EngineKind::YtDlp),
@@ -116,6 +124,7 @@ impl EngineRouter {
         let order = self
             .select_engine_order(url, DownloadMode::Auto, config)
             .await;
+        let mut auth_err: Option<SocialDlError> = None;
         let mut last_err = None;
 
         for kind in order {
@@ -127,16 +136,21 @@ impl EngineRouter {
             };
             match res {
                 Ok(info) => return Ok(info),
+                Err(e @ SocialDlError::PlatformAuthRequired { .. }) => {
+                    if auth_err.is_none() {
+                        auth_err = Some(e);
+                    }
+                }
                 Err(e) => last_err = Some(e),
             }
         }
 
-        Err(
-            last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
+        Err(auth_err
+            .or(last_err)
+            .unwrap_or_else(|| SocialDlError::MissingDependency {
                 name: "yt-dlp".into(),
                 hint: "Install yt-dlp from the Dependencies tab.".into(),
-            }),
-        )
+            }))
     }
 
     pub async fn download(
@@ -151,6 +165,7 @@ impl EngineRouter {
         let order = self
             .select_engine_order(&ctx.url, ctx.preferences.mode, config)
             .await;
+        let mut auth_err: Option<SocialDlError> = None;
         let mut last_err = None;
 
         for kind in order {
@@ -166,16 +181,21 @@ impl EngineRouter {
                 Err(SocialDlError::Validation(msg)) if msg.contains("cancelled") => {
                     return Err(SocialDlError::Validation(msg));
                 }
+                Err(e @ SocialDlError::PlatformAuthRequired { .. }) => {
+                    if auth_err.is_none() {
+                        auth_err = Some(e);
+                    }
+                }
                 Err(e) => last_err = Some(e),
             }
         }
 
-        Err(
-            last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
+        Err(auth_err
+            .or(last_err)
+            .unwrap_or_else(|| SocialDlError::MissingDependency {
                 name: "yt-dlp".into(),
                 hint: "Install yt-dlp from the Dependencies tab.".into(),
-            }),
-        )
+            }))
     }
 }
 

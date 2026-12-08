@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use socialdl_core::config::{AppConfig, PROTOCOL_VERSION, UpdateChannel};
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    BridgeEvent, BulkDownloadRequest, CreateDownloadRequest, DependencySource,
+    BridgeEvent, BulkDownloadRequest, CookiePolicy, CreateDownloadRequest, DependencySource,
 };
 use socialdl_core::platforms::PlatformRegistry;
 use socialdl_engines::deps::MANAGED_TOOLS;
@@ -73,6 +73,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/events", get(get_sse_events))
         .route("/api/v1/history", get(get_history).delete(delete_history))
         .route("/api/v1/settings", get(get_settings).patch(patch_settings))
+        .route("/api/v1/settings/cookies", post(post_import_cookies_txt))
         .route("/api/v1/settings/export", get(get_export_settings))
         .route("/api/v1/settings/import", post(post_import_settings))
         .route("/api/v1/diagnostics", get(get_diagnostics))
@@ -82,7 +83,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/system/autostart", post(post_set_autostart))
         .route("/api/v1/system/shutdown", post(post_shutdown))
-        .layer(DefaultBodyLimit::max(262_144))
+        .layer(DefaultBodyLimit::max(4 * 1024 * 1024))
         .layer(middleware::from_fn_with_state(
             Arc::clone(&state),
             security_guard_middleware,
@@ -715,6 +716,86 @@ async fn patch_settings(
     }
     *state.config.write().await = updated.clone();
     Json(updated).into_response()
+}
+
+#[derive(Deserialize)]
+struct ImportCookiesTxtBody {
+    cookies_txt: String,
+}
+
+async fn post_import_cookies_txt(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<ImportCookiesTxtBody>,
+) -> Response {
+    if let Err(e) = extract_and_verify_bearer(&state, &headers) {
+        return error_to_response(e);
+    }
+
+    let trimmed = body.cookies_txt.trim();
+    if trimmed.is_empty() {
+        return error_to_response(SocialDlError::Validation(
+            "cookies.txt content cannot be empty".into(),
+        ));
+    }
+
+    // Verify at least one tab-separated Netscape cookie entry exists
+    let valid_lines = trimmed
+        .lines()
+        .filter(|l| {
+            let s = l.trim();
+            !s.is_empty() && (!s.starts_with('#') || s.starts_with("#HttpOnly_"))
+        })
+        .filter(|l| l.split('\t').count() >= 7)
+        .count();
+
+    if valid_lines == 0 {
+        return error_to_response(SocialDlError::Validation(
+            "Invalid cookies.txt format: expected Netscape HTTP Cookie File with 7 tab-separated columns.".into(),
+        ));
+    }
+
+    let _ = std::fs::create_dir_all(&state.dirs.config_dir);
+    let cookie_path = state.dirs.config_dir.join("cookies.txt");
+
+    let mut normalized = String::from("# Netscape HTTP Cookie File\n");
+    for line in trimmed.lines() {
+        if line
+            .trim()
+            .eq_ignore_ascii_case("# Netscape HTTP Cookie File")
+            || line.trim().eq_ignore_ascii_case("# HTTP Cookie File")
+        {
+            continue;
+        }
+        normalized.push_str(line);
+        normalized.push('\n');
+    }
+
+    if let Err(e) = std::fs::write(&cookie_path, normalized.as_bytes()) {
+        return error_to_response(SocialDlError::Io(e));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&cookie_path, std::fs::Permissions::from_mode(0o600));
+    }
+
+    let mut cfg = state.config.read().await.clone();
+    cfg.auth.cookie_policy = CookiePolicy::CookieFile;
+    cfg.auth.cookie_file_path = Some(cookie_path.to_string_lossy().to_string());
+    if let Err(e) = cfg.save_atomic(&state.dirs.config_file()) {
+        return error_to_response(e);
+    }
+    *state.config.write().await = cfg.clone();
+
+    Json(serde_json::json!({
+        "saved": true,
+        "entries": valid_lines,
+        "cookie_file_path": cookie_path.to_string_lossy(),
+        "settings": cfg,
+    }))
+    .into_response()
 }
 
 async fn get_export_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {

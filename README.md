@@ -68,13 +68,19 @@ flowchart LR
 
 ## Quick Start
 
-### 1. Run the Local Rust Bridge
+### 1. Install & Run the Lightweight System Tray Bridge
 
-Download the archive for your OS from [**GitHub Releases**](https://github.com/louanfontenele/SocialDL/releases) (or build from source with `cargo build --release -p socialdl-cli`), extract it, and run `socialdl` (`socialdl.exe` on Windows):
+Download the archive for your OS from [**GitHub Releases**](https://github.com/louanfontenele/SocialDL/releases) (or build from source with `cargo build --release -p socialdl-cli`), extract it, and install `socialdl` (`socialdl.exe` on Windows) into your OS System Tray:
 
 ```bash
-# Start the local loopback bridge (prints a first-time pairing code on first launch)
+# Install to your user directory, enable OS login autostart, and launch in the System Tray (~3-12 MB RAM, 0% idle CPU)
+./socialdl install
+
+# Or launch directly in System Tray mode (double-clicking socialdl.exe also starts in System Tray!)
 ./socialdl
+
+# Or run in foreground terminal / headless server mode
+./socialdl serve
 ```
 
 Need `yt-dlp`, `ffmpeg`, `gallery-dl`, or `deno` installed automatically as verified portable binaries? Run:

@@ -163,7 +163,7 @@ impl SocialDlError {
                 message: format!("{platform} requires authentication to access this media."),
                 component: format!("Platform Adapter ({platform})"),
                 possible_cause: detail.clone(),
-                remediation: "Configure an authorized browser cookie profile or cookie file in Settings -> Authentication, ensuring you have permission to access this content.".into(),
+                remediation: "Open SocialDL Settings -> Cookie Source and import a Netscape cookies.txt file (recommended for Brave/Chrome on Windows) or select Browser Profile Cookies, then retry.".into(),
                 retry_recommended: true,
             },
             Self::Config(msg) => ErrorExplanation {

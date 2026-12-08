@@ -328,6 +328,19 @@ export class LocalBridgeClient {
     return this.request("PATCH", "/api/v1/settings", updated);
   }
 
+  async importCookiesTxt(cookiesTxt: string): Promise<{
+    saved: boolean;
+    entries: number;
+    cookie_file_path: string;
+    settings: AppConfig;
+  }> {
+    return this.request("POST", "/api/v1/settings/cookies", { cookies_txt: cookiesTxt });
+  }
+
+  async setAutostart(enabled: boolean): Promise<{ autostart_enabled: boolean }> {
+    return this.request("POST", "/api/v1/system/autostart", { enabled });
+  }
+
   async getDiagnostics(): Promise<DiagnosticReport> {
     return this.request("GET", "/api/v1/diagnostics");
   }

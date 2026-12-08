@@ -76,6 +76,7 @@ export interface TranslationDictionary {
   shortcutHint: string;
   overlayDownloadVideo: string;
   overlayDownloadMedia: string;
+  overlayBestBadge: string;
   overlayQueued: string;
   overlayBestAuto: string;
   overlayMp41080: string;
@@ -170,8 +171,9 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     shortcutHint: "Alt+Shift+D toggles panel",
     overlayDownloadVideo: "Download video",
     overlayDownloadMedia: "Download media",
+    overlayBestBadge: "Best",
     overlayQueued: "Added to queue",
-    overlayBestAuto: "Best quality (Auto)",
+    overlayBestAuto: "Best quality (Max · No Watermark)",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
     overlayAudioOnly: "Audio only",
@@ -262,8 +264,9 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     shortcutHint: "Alt+Shift+D abre/fecha o painel",
     overlayDownloadVideo: "Baixar vídeo",
     overlayDownloadMedia: "Baixar mídia",
+    overlayBestBadge: "Melhor",
     overlayQueued: "Na fila",
-    overlayBestAuto: "Melhor qualidade (Auto)",
+    overlayBestAuto: "Melhor qualidade (Máx · Sem Marca)",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
     overlayAudioOnly: "Somente áudio",

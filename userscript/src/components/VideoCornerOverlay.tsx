@@ -20,7 +20,6 @@ import {
   type HoveredMediaTarget,
   detectActiveViewportVideo,
   detectHoveredMediaAtPoint,
-  getVideoQualityHint,
 } from "../platforms/detector";
 
 interface VideoCornerOverlayProps {
@@ -395,16 +394,7 @@ export function VideoCornerOverlay({
         syncActivePlayingVideo();
         return;
       }
-      // Refresh quality hint if metadata finished loading
-      setTarget((prev) =>
-        prev && prev.videoElement
-          ? {
-              ...prev,
-              rect,
-              qualityHint: getVideoQualityHint(prev.videoElement) ?? prev.qualityHint,
-            }
-          : prev,
-      );
+      setTarget((prev) => (prev ? { ...prev, rect } : prev));
       setPos(computeSmartPosition(el, rect, corner));
     };
 
@@ -572,11 +562,9 @@ export function VideoCornerOverlay({
                   ? t.overlayDownloadVideo
                   : t.overlayDownloadMedia}
               </span>
-              {target.qualityHint && (
-                <span className="rounded bg-white/14 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-zinc-200">
-                  {target.qualityHint}
-                </span>
-              )}
+              <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
+                {t.overlayBestBadge}
+              </span>
             </>
           )}
         </button>
@@ -631,10 +619,13 @@ export function VideoCornerOverlay({
             type="button"
             role="menuitem"
             onClick={() => void triggerDownload(defaultDownloadPreferences("auto"))}
-            className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-blue-500/15 px-2.5 py-1.5 text-left font-semibold text-blue-100 transition-colors hover:bg-blue-500/25"
           >
-            <Film className="h-3.5 w-3.5 text-blue-400" />
-            <span>{t.overlayBestAuto}</span>
+            <span className="flex items-center gap-2">
+              <Film className="h-3.5 w-3.5 text-blue-400" />
+              <span>{t.overlayBestAuto}</span>
+            </span>
+            <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
           </button>
 
           {target.kind === "video" && (

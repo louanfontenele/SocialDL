@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
-description = "Native portable SocialDL bridge executable and administrative CLI"
+description = "Native portable SocialDL bridge executable, lightweight System Tray daemon, and administrative CLI"
 
 [[bin]]
 name = "socialdl"
@@ -25,3 +25,13 @@ tracing-subscriber.workspace = true
 reqwest.workspace = true
 chrono.workspace = true
 uuid.workspace = true
+
+[target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
+tray-icon = { version = "0.24", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSRunningApplication"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["tokio"] }

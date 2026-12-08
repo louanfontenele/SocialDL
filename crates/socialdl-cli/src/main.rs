@@ -1,3 +1,6 @@
+mod installer;
+mod tray;
+
 use clap::{Parser, Subcommand};
 use socialdl_core::config::{AppConfig, AppDirectories, UpdateChannel};
 use socialdl_core::error::SocialDlError;
@@ -33,7 +36,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Start the local loopback Rust Bridge service (default when launched without arguments)
+    /// Start the local Bridge with a native System Tray icon (default when launched without arguments)
+    Tray {
+        /// Override loopback bind port
+        #[arg(short, long)]
+        port: Option<u16>,
+    },
+    /// Install SocialDL Bridge to user bin, enable System Tray login autostart, and launch in background
+    Install,
+    /// Stop SocialDL Bridge, disable OS login autostart, and remove user-installed binary
+    Uninstall,
+    /// Start the local loopback Rust Bridge service in foreground terminal / headless mode
     Serve {
         /// Override loopback bind port
         #[arg(short, long)]
@@ -132,8 +145,7 @@ enum DepsAction {
     },
 }
 
-#[tokio::main]
-async fn main() {
+fn main() {
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
     tracing_subscriber::fmt()
         .with_env_filter(filter)
@@ -141,7 +153,7 @@ async fn main() {
         .init();
 
     let cli = Cli::parse();
-    if let Err(err) = run_cli(cli).await {
+    if let Err(err) = dispatch_entry(cli) {
         let exp = err.explain();
         eprintln!("Error [{}]: {}", exp.code, exp.message);
         eprintln!("  Component   : {}", exp.component);
@@ -151,15 +163,90 @@ async fn main() {
     }
 }
 
-async fn run_cli(cli: Cli) -> Result<(), SocialDlError> {
+fn dispatch_entry(cli: Cli) -> Result<(), SocialDlError> {
     let dirs = AppDirectories::resolve(cli.portable)?;
     let mut config = AppConfig::load_or_create(&dirs)?;
     let storage = Arc::new(Storage::open(&dirs.database_file())?);
 
-    match cli.command.unwrap_or(Commands::Serve {
-        port: None,
-        quiet: false,
-    }) {
+    let explicit_tray = matches!(cli.command, Some(Commands::Tray { .. }));
+    let cmd = cli.command.unwrap_or(Commands::Tray { port: None });
+
+    match cmd {
+        Commands::Tray { port } => {
+            if let Some(p) = port {
+                config.network.port = p;
+                config.validate()?;
+            }
+            if !explicit_tray {
+                println!(
+                    "Starting SocialDL Local Bridge v{} with System Tray on http://{}:{} ...",
+                    env!("CARGO_PKG_VERSION"),
+                    config.network.host,
+                    config.network.port
+                );
+                println!(
+                    "(Tip: Run `socialdl install` once to install permanently in System Tray at login.)"
+                );
+            }
+            tray::run_tray_daemon(dirs, config, storage, explicit_tray)
+        }
+        Commands::Install => {
+            let installed_path = installer::install_user_tray_service(&dirs, &config, &storage)?;
+            println!("============================================================");
+            println!(
+                "  SocialDL Bridge v{} Installed & Running in System Tray!",
+                env!("CARGO_PKG_VERSION")
+            );
+            println!("============================================================");
+            println!("  Installed Binary : {}", installed_path.display());
+            println!(
+                "  Loopback API     : http://{}:{}",
+                config.network.host, config.network.port
+            );
+            println!("  Login Autostart  : Enabled (System Tray)");
+            let paired = storage
+                .list_paired_clients()
+                .map(|c| c.into_iter().filter(|x| !x.revoked).count())
+                .unwrap_or(0);
+            if paired == 0
+                && let Ok(code) = storage.issue_pairing_code(600)
+            {
+                println!("------------------------------------------------------------");
+                println!("  FIRST-TIME PAIRING CODE (valid for 10 minutes):");
+                println!("  >>>  {}  <<<", code.code);
+                println!("  (Or right-click the SocialDL System Tray icon anytime!)");
+            }
+            println!("============================================================");
+            Ok(())
+        }
+        Commands::Uninstall => {
+            installer::uninstall_user_tray_service(&dirs, &config, &storage)?;
+            println!(
+                "SocialDL Bridge has been stopped, removed from login autostart, and uninstalled."
+            );
+            println!(
+                "(Your downloaded media files in '{}' were preserved.)",
+                config.paths.download_dir.display()
+            );
+            Ok(())
+        }
+        other => {
+            let rt = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?;
+            rt.block_on(run_async_cli(other, dirs, config, storage))
+        }
+    }
+}
+
+async fn run_async_cli(
+    cmd: Commands,
+    dirs: AppDirectories,
+    mut config: AppConfig,
+    storage: Arc<Storage>,
+) -> Result<(), SocialDlError> {
+    match cmd {
+        Commands::Tray { .. } | Commands::Install | Commands::Uninstall => unreachable!(),
         Commands::Serve { port, quiet } => {
             if let Some(p) = port {
                 config.network.port = p;

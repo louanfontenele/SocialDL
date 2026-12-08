@@ -113,7 +113,10 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const [bulkText, setBulkText] = useState("");
   const [bulkMode, setBulkMode] = useState<DownloadMode>("auto");
   const [bulkSummaryMsg, setBulkSummaryMsg] = useState<string | null>(null);
+  const [cookiesStatusMsg, setCookiesStatusMsg] = useState<string | null>(null);
+  const [autostartEnabled, setAutostartEnabled] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cookiesFileInputRef = useRef<HTMLInputElement | null>(null);
   const sseConnectedRef = useRef(false);
   const dockDragRef = useRef<{ startY: number; origTop: number } | null>(null);
 
@@ -137,11 +140,12 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       return;
     }
     try {
-      const [caps, dlList, histList, cfg] = await Promise.all([
+      const [caps, dlList, histList, cfg, diag] = await Promise.all([
         client.getCapabilities(),
         client.listDownloads(),
         client.listHistory(),
         client.getSettings(),
+        client.getDiagnostics().catch(() => null),
       ]);
       setConnState("online_paired");
       setQueuePaused(caps.queue_paused);
@@ -150,6 +154,10 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       setTasks(dlList);
       setHistory(histList);
       setSettings(cfg);
+      if (diag) {
+        setDiagnostics(diag);
+        setAutostartEnabled(diag.autostart_enabled);
+      }
 
       if (!sseConnectedRef.current) {
         const ok = await client.connectSseStream((evt) => {
@@ -1020,14 +1028,22 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                             <SdlButton
                               size="xs"
                               variant="secondary"
-                              onClick={() => void client.openDownload(task.id, false)}
+                              onClick={() =>
+                                void client.openDownload(task.id, false).catch((err) => {
+                                  if (err instanceof BridgeApiError) setBannerError(err.explanation);
+                                })
+                              }
                             >
                               {t.openFile}
                             </SdlButton>
                             <SdlButton
                               size="xs"
                               variant="tertiary"
-                              onClick={() => void client.openDownload(task.id, true)}
+                              onClick={() =>
+                                void client.openDownload(task.id, true).catch((err) => {
+                                  if (err instanceof BridgeApiError) setBannerError(err.explanation);
+                                })
+                              }
                             >
                               {t.openFolder}
                             </SdlButton>
@@ -1427,45 +1443,124 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                     </label>
                   </div>
 
-                  <label className="flex flex-col gap-1">
-                    <span className="text-muted">
-                      Authorized Social Cookie Source (for your own private/high-res media)
-                    </span>
-                    <select
-                      value={
-                        settings.auth.cookie_policy === "browser_profile"
-                          ? (settings.auth.browser_source ?? "none")
-                          : "none"
-                      }
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        setSettings({
-                          ...settings,
-                          auth:
-                            val === "none"
-                              ? {
-                                  ...settings.auth,
-                                  cookie_policy: "none",
-                                  browser_source: null,
-                                }
-                              : {
-                                  ...settings.auth,
-                                  cookie_policy: "browser_profile",
-                                  browser_source:
-                                    val as AppConfig["auth"]["browser_source"],
-                                },
+                  <div className="flex flex-col gap-2 rounded-xl border border-border/70 bg-surface-secondary/60 p-2.5">
+                    <label className="flex flex-col gap-1">
+                      <span className="text-muted">
+                        Authorized Social Cookie Source (for age-restricted / private media)
+                      </span>
+                      <select
+                        value={
+                          settings.auth.cookie_policy === "cookie_file"
+                            ? "cookie_file"
+                            : settings.auth.cookie_policy === "browser_profile"
+                              ? (settings.auth.browser_source ?? "none")
+                              : "none"
+                        }
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          setCookiesStatusMsg(null);
+                          setSettings({
+                            ...settings,
+                            auth:
+                              val === "none"
+                                ? {
+                                    ...settings.auth,
+                                    cookie_policy: "none",
+                                    browser_source: null,
+                                  }
+                                : val === "cookie_file"
+                                  ? {
+                                      ...settings.auth,
+                                      cookie_policy: "cookie_file",
+                                    }
+                                  : {
+                                      ...settings.auth,
+                                      cookie_policy: "browser_profile",
+                                      browser_source:
+                                        val as AppConfig["auth"]["browser_source"],
+                                    },
+                          });
+                        }}
+                        className="rounded-lg border border-border bg-surface px-2 py-1.5 text-foreground"
+                      >
+                        <option value="none">Disabled (Public media only)</option>
+                        <option value="cookie_file">
+                          Netscape cookies.txt File (Best for Brave/Chrome & Age-Restricted TikTok)
+                        </option>
+                        <option value="firefox">Firefox Profile Cookies</option>
+                        <option value="brave">Brave Profile Cookies (Linux/macOS or closed Windows)</option>
+                        <option value="chrome">Chrome Profile Cookies (Linux/macOS or closed Windows)</option>
+                        <option value="edge">Edge Profile Cookies</option>
+                        <option value="vivaldi">Vivaldi Profile Cookies</option>
+                      </select>
+                    </label>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <input
+                        ref={cookiesFileInputRef}
+                        type="file"
+                        accept=".txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const reader = new FileReader();
+                          reader.onload = () => {
+                            if (typeof reader.result === "string") {
+                              void client
+                                .importCookiesTxt(reader.result)
+                                .then((res) => {
+                                  setSettings(res.settings);
+                                  setCookiesStatusMsg(
+                                    `Imported ${res.entries} cookie entries successfully.`,
+                                  );
+                                })
+                                .catch((err) => {
+                                  if (err instanceof BridgeApiError) {
+                                    setBannerError(err.explanation);
+                                  }
+                                });
+                            }
+                          };
+                          reader.readAsText(file);
+                          e.target.value = "";
+                        }}
+                      />
+                      <span className="truncate text-[11px] text-muted">
+                        {settings.auth.cookie_file_path
+                          ? `Active file: ${settings.auth.cookie_file_path}`
+                          : "Export cookies.txt locally to unlock age-restricted posts."}
+                      </span>
+                      <SdlButton
+                        size="xs"
+                        variant="secondary"
+                        onClick={() => cookiesFileInputRef.current?.click()}
+                      >
+                        <Upload className="h-3.5 w-3.5" />
+                        Import cookies.txt
+                      </SdlButton>
+                    </div>
+                    {cookiesStatusMsg && (
+                      <span className="text-[11px] font-medium text-success">
+                        {cookiesStatusMsg}
+                      </span>
+                    )}
+                  </div>
+
+                  <SdlSwitch
+                    checked={autostartEnabled}
+                    onChange={(next) => {
+                      setAutostartEnabled(next);
+                      void client
+                        .setAutostart(next)
+                        .then((r) => setAutostartEnabled(r.autostart_enabled))
+                        .catch((err) => {
+                          setAutostartEnabled(!next);
+                          if (err instanceof BridgeApiError) setBannerError(err.explanation);
                         });
-                      }}
-                      className="rounded-lg border border-border bg-surface-secondary px-2 py-1.5 text-foreground"
-                    >
-                      <option value="none">Disabled (Public media only)</option>
-                      <option value="brave">Brave Profile Cookies</option>
-                      <option value="firefox">Firefox Profile Cookies</option>
-                      <option value="chrome">Chrome Profile Cookies</option>
-                      <option value="edge">Edge Profile Cookies</option>
-                      <option value="vivaldi">Vivaldi Profile Cookies</option>
-                    </select>
-                  </label>
+                    }}
+                    label="Start SocialDL Bridge automatically in System Tray at OS login"
+                  />
 
                   <SdlSwitch
                     checked={settings.queue.prevent_duplicates}

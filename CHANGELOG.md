@@ -4,6 +4,17 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-08
+
+### Added
+- **Lightweight Cross-Platform System Tray & 1-Command Installer (`socialdl install` / `socialdl tray`)**: Ultra-low-memory native System Tray integration on Windows (`tray-icon` Win32 zero-CPU `GetMessageW` loop with console detachment), macOS (`tray-icon` AppKit `NSStatusItem` accessory menu bar app), and Linux (`ksni` pure-Rust D-Bus `StatusNotifierItem`, static `musl`-compatible with zero GTK/C dependencies), complete with 1-click pairing code clipboard generation, Downloads folder shortcut, and OS login autostart toggle.
+- **TikTok No-Watermark Master Stream Selection**: Explicitly prioritizes clean `play_addr` (`bytevc1` / `h264`) non-watermarked streams (`[format_id!*=download][format_note!*=watermark]` + `-S quality,res,fps,hdr,br`), extracts `@author` handles on TikTok feed cards, skips misleading `gallery-dl` fallbacks on `/video/` URLs, and preserves actionable `ERR_PLATFORM_AUTH_REQUIRED` messages on audience-restricted posts.
+- **1-Click Netscape `cookies.txt` Import (`POST /api/v1/settings/cookies`)**: Cross-platform `cookies.txt` file importer in the Userscript Settings tab (with `0600` Unix permissions on Linux/macOS) for age-restricted TikTok, Instagram, and X posts in Brave/Chrome on Windows where live browser cookie DBs are locked.
+- **Always-Best Default Quality Badge & Sorting**: Displays `Best` / `Melhor` as the active default on the floating video download pill (never showing low-resolution adaptive preview buffer sizes) and sorts vertical (`1080x1920`) and horizontal (`1920x1080` / `4K`) streams accurately using `min(width, height)`.
+
+### Fixed
+- **Cross-Platform Foreground File & Folder Opening**: Replaced `explorer.exe /select,...` CLI invocation on Windows (which broke on filenames containing commas/emojis or inherited `SW_HIDE`) with native Win32 `SHOpenFolderAndSelectItems` COM + `ShellExecuteW(..., SW_SHOWNORMAL)` + `AllowSetForegroundWindow`; added FreeDesktop `org.freedesktop.FileManager1.ShowItems` file highlighting on Linux (with `xdg-open` / `gio open` fallback) and `/usr/bin/open -R` on macOS.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added

@@ -230,27 +230,44 @@ function extractTikTokXgWrapperId(scope: Element): string | null {
   return null;
 }
 
+function extractTikTokAuthorHandle(scope: Element): string | null {
+  for (const a of scope.querySelectorAll<HTMLAnchorElement>('a[href*="/@"]')) {
+    try {
+      const u = new URL(a.href, window.location.origin);
+      const m = u.pathname.match(/^\/@([A-Za-z0-9_.]{2,40})\/?$/);
+      if (m?.[1]) return m[1];
+    } catch {
+      // Ignore invalid href
+    }
+  }
+  return null;
+}
+
 function resolveTikTokUrlFromScope(startEl: Element): string | null {
   // Direct ancestor check for TikTok's xgplayer wrapper (`xgwrapper-0-7481234567890123456`)
   const directXg = startEl.closest?.('[id^="xgwrapper-"]');
   if (directXg?.id) {
     const m = directXg.id.match(/^xgwrapper-\d+-(\d{15,})$/);
     if (m?.[1]) {
-      // Also check if a sibling/parent post card has the full `/@author/video/<id>` link
+      const vidId = m[1];
       const withAuthor = walkNearestPostScope(directXg, (scope) => {
         for (const a of scope.querySelectorAll<HTMLAnchorElement>(
           'a[href*="/video/"], a[href*="/photo/"]',
         )) {
-          if (a.href.includes(m[1]!)) {
+          if (a.href.includes(vidId)) {
             const clean = a.href.match(
               /https?:\/\/(?:www\.|m\.)?tiktok\.com\/@[^/?#]+\/(?:video|photo)\/\d+/i,
             );
             return clean ? clean[0] : a.href.split("?")[0]!;
           }
         }
+        const author = extractTikTokAuthorHandle(scope);
+        if (author) {
+          return `https://www.tiktok.com/@${author}/video/${vidId}`;
+        }
         return null;
       });
-      return withAuthor ?? `https://www.tiktok.com/@_/video/${m[1]}`;
+      return withAuthor ?? `https://www.tiktok.com/@_/video/${vidId}`;
     }
   }
 
@@ -266,7 +283,10 @@ function resolveTikTokUrlFromScope(startEl: Element): string | null {
 
     const xgId = extractTikTokXgWrapperId(scope);
     if (xgId) {
-      return `https://www.tiktok.com/@_/video/${xgId}`;
+      const author = extractTikTokAuthorHandle(scope);
+      return author
+        ? `https://www.tiktok.com/@${author}/video/${xgId}`
+        : `https://www.tiktok.com/@_/video/${xgId}`;
     }
 
     return null;

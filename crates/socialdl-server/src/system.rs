@@ -107,8 +107,9 @@ pub fn check_directory_writable(dir: &Path) -> bool {
     }
 }
 
-/// Opens the downloaded file or reveals its containing folder using native OS mechanisms,
-/// strictly verifying that the target path resides within the authorized download root.
+/// Opens the downloaded file or reveals its containing folder in the foreground using native OS
+/// desktop APIs across Windows, macOS, and Linux, strictly verifying that the target path resides
+/// within the authorized download root.
 pub fn open_path_in_os(
     authorized_base_dir: &Path,
     target_path: &Path,
@@ -126,21 +127,12 @@ pub fn open_path_in_os(
 
     #[cfg(target_os = "windows")]
     {
-        let mut cmd = std::process::Command::new("explorer.exe");
-        if reveal_in_folder && target_path.is_file() {
-            cmd.arg(format!("/select,{}", target_path.display()));
-        } else {
-            cmd.arg(target_path);
-        }
-        cmd.stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        windows_shell_open(target_path, reveal_in_folder)?;
     }
 
     #[cfg(target_os = "macos")]
     {
-        let mut cmd = std::process::Command::new("open");
+        let mut cmd = std::process::Command::new("/usr/bin/open");
         if reveal_in_folder && target_path.is_file() {
             cmd.arg("-R");
         }
@@ -153,20 +145,228 @@ pub fn open_path_in_os(
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let open_target = if reveal_in_folder && target_path.is_file() {
-            target_path.parent().unwrap_or(authorized_base_dir)
-        } else {
-            target_path
-        };
-        std::process::Command::new("xdg-open")
-            .arg(open_target)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()?;
+        linux_desktop_open(authorized_base_dir, target_path, reveal_in_folder)?;
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn normalize_windows_shell_path(path: &Path) -> std::path::PathBuf {
+    let resolved = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    if let Some(unc_tail) = raw.strip_prefix(r"\\?\UNC\") {
+        std::path::PathBuf::from(format!(r"\\{unc_tail}"))
+    } else if let Some(std_tail) = raw.strip_prefix(r"\\?\") {
+        std::path::PathBuf::from(std_tail)
+    } else {
+        resolved
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.encode_wide().chain(std::iter::once(0)).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn windows_shell_open(target_path: &Path, reveal_in_folder: bool) -> Result<(), SocialDlError> {
+    use std::ffi::c_void;
+
+    const SW_SHOWNORMAL: i32 = 1;
+    const ASFW_ANY: u32 = 0xFFFF_FFFF;
+    const COINIT_APARTMENTTHREADED: u32 = 0x2;
+    const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn AllowSetForegroundWindow(dwProcessId: u32) -> i32;
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
+        fn CoUninitialize();
+    }
+
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn ILCreateFromPathW(pszPath: *const u16) -> *mut c_void;
+        fn ILFree(pidl: *mut c_void);
+        fn SHOpenFolderAndSelectItems(
+            pidlFolder: *const c_void,
+            cidl: u32,
+            apidl: *const *const c_void,
+            dwFlags: u32,
+        ) -> i32;
+        fn ShellExecuteW(
+            hwnd: *mut c_void,
+            lpOperation: *const u16,
+            lpFile: *const u16,
+            lpParameters: *const u16,
+            lpDirectory: *const u16,
+            nShowCmd: i32,
+        ) -> isize;
+    }
+
+    let clean_path = normalize_windows_shell_path(target_path);
+    let wide_target = to_wide_null(clean_path.as_os_str());
+
+    // Grant foreground activation permission so Explorer or Media Player opens visibly on top
+    unsafe {
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+    }
+
+    // 1. Reveal & select exact file in Windows Explorer via Shell COM (immune to commas, spaces, quotes, and emojis)
+    if reveal_in_folder && clean_path.is_file() {
+        let revealed = unsafe {
+            let hr_init = CoInitializeEx(
+                std::ptr::null_mut(),
+                COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+            );
+            let pidl = ILCreateFromPathW(wide_target.as_ptr());
+            let ok = if !pidl.is_null() {
+                let hr = SHOpenFolderAndSelectItems(pidl, 0, std::ptr::null(), 0);
+                ILFree(pidl);
+                hr >= 0
+            } else {
+                false
+            };
+            if hr_init >= 0 {
+                CoUninitialize();
+            }
+            ok
+        };
+
+        if revealed {
+            return Ok(());
+        }
+
+        // Fallback: open parent directory visibly
+        if let Some(parent) = clean_path.parent() {
+            return windows_shell_open(parent, false);
+        }
+    }
+
+    // 2. Open directory in File Explorer or open media file with explicit SW_SHOWNORMAL (never inheriting SW_HIDE)
+    let work_dir = if clean_path.is_dir() {
+        &clean_path
+    } else {
+        clean_path.parent().unwrap_or(&clean_path)
+    };
+    let wide_workdir = to_wide_null(work_dir.as_os_str());
+    let verb_open = to_wide_null(std::ffi::OsStr::new("open"));
+    let verb_explore = to_wide_null(std::ffi::OsStr::new("explore"));
+
+    let rc = unsafe {
+        if clean_path.is_dir() {
+            let r = ShellExecuteW(
+                std::ptr::null_mut(),
+                verb_explore.as_ptr(),
+                wide_target.as_ptr(),
+                std::ptr::null(),
+                wide_workdir.as_ptr(),
+                SW_SHOWNORMAL,
+            );
+            if r > 32 {
+                r
+            } else {
+                ShellExecuteW(
+                    std::ptr::null_mut(),
+                    verb_open.as_ptr(),
+                    wide_target.as_ptr(),
+                    std::ptr::null(),
+                    wide_workdir.as_ptr(),
+                    SW_SHOWNORMAL,
+                )
+            }
+        } else {
+            ShellExecuteW(
+                std::ptr::null_mut(),
+                verb_open.as_ptr(),
+                wide_target.as_ptr(),
+                std::ptr::null(),
+                wide_workdir.as_ptr(),
+                SW_SHOWNORMAL,
+            )
+        }
+    };
+
+    if rc <= 32 {
+        return Err(SocialDlError::Io(std::io::Error::other(format!(
+            "Windows ShellExecuteW failed with code {rc} for '{}'",
+            clean_path.display()
+        ))));
+    }
+
+    Ok(())
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn linux_desktop_open(
+    authorized_base_dir: &Path,
+    target_path: &Path,
+    reveal_in_folder: bool,
+) -> Result<(), SocialDlError> {
+    // 1. When revealing a file in its folder on Linux, prefer FreeDesktop FileManager1 D-Bus ShowItems
+    //    so Nautilus, Dolphin, Nemo, and Thunar open in foreground AND highlight the exact file.
+    if reveal_in_folder
+        && target_path.is_file()
+        && let Ok(canon) = std::fs::canonicalize(target_path)
+        && let Ok(file_uri) = url::Url::from_file_path(&canon)
+    {
+        let dbus_arg = format!("array:string:{}", file_uri.as_str());
+        let dbus_ok = std::process::Command::new("dbus-send")
+            .args([
+                "--session",
+                "--print-reply",
+                "--dest=org.freedesktop.FileManager1",
+                "--type=method_call",
+                "/org/freedesktop/FileManager1",
+                "org.freedesktop.FileManager1.ShowItems",
+                &dbus_arg,
+                "string:",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+
+        if dbus_ok {
+            return Ok(());
+        }
+    }
+
+    // 2. Open target file or directory via xdg-open (with gio open fallback for minimal Wayland setups)
+    let open_target = if reveal_in_folder && target_path.is_file() {
+        target_path.parent().unwrap_or(authorized_base_dir)
+    } else {
+        target_path
+    };
+
+    let spawned_xdg = std::process::Command::new("xdg-open")
+        .arg(open_target)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+
+    match spawned_xdg {
+        Ok(_) => Ok(()),
+        Err(_) => {
+            std::process::Command::new("gio")
+                .arg("open")
+                .arg(open_target)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()?;
+            Ok(())
+        }
+    }
 }
 
 /// Configures or removes optional non-admin OS user autostart for the headless bridge.
@@ -176,7 +376,7 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
     #[cfg(target_os = "windows")]
     {
         let status = if enable {
-            let cmd_val = format!("\"{}\" serve", exe.display());
+            let cmd_val = format!("\"{}\" tray", exe.display());
             std::process::Command::new("reg")
                 .args([
                     "add",
@@ -231,7 +431,7 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
     <key>ProgramArguments</key>
     <array>
         <string>{}</string>
-        <string>serve</string>
+        <string>tray</string>
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -262,7 +462,7 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
             if enable {
                 std::fs::create_dir_all(&autostart_dir)?;
                 let entry = format!(
-                    "[Desktop Entry]\nType=Application\nName=SocialDL Bridge\nComment=Local SocialDL Media Bridge\nExec=\"{}\" serve\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                    "[Desktop Entry]\nType=Application\nName=SocialDL Bridge\nComment=Local SocialDL Media Bridge\nExec=\"{}\" tray\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
                     exe.display()
                 );
                 std::fs::write(&desktop_file, entry)?;

@@ -160,8 +160,17 @@ pub fn build_download_args(
     args.push("-f".to_string());
     args.push(format_selector);
 
-    // Format sorting preferences (codec / HDR / SDR) without upscaling
-    let mut sort_keys: Vec<String> = Vec::new();
+    // Format sorting preferences: ALWAYS prioritize non-watermarked (`quality`), maximum resolution
+    // (`res` = min(width, height), handling both 16:9 horizontal and 9:16 vertical HD/4K properly),
+    // FPS, HDR, and highest bitrate by default.
+    let mut sort_keys: Vec<String> = vec!["quality".into()];
+    if !matches!(prefs.mode, DownloadMode::Audio) {
+        match prefs.max_height {
+            Some(h) if h > 0 => sort_keys.push(format!("res:{h}")),
+            _ => sort_keys.push("res".into()),
+        }
+        sort_keys.push("fps".into());
+    }
     match prefs.video_codec {
         VideoCodecPref::Auto => {}
         VideoCodecPref::H264 => sort_keys.push("vcodec:h264".into()),
@@ -170,14 +179,17 @@ pub fn build_download_args(
         VideoCodecPref::Vp9 => sort_keys.push("vcodec:vp9".into()),
     }
     match prefs.dynamic_range {
-        DynamicRangePref::Auto => {}
+        DynamicRangePref::Auto => {
+            if !matches!(prefs.mode, DownloadMode::Audio) {
+                sort_keys.push("hdr".into());
+            }
+        }
         DynamicRangePref::Hdr => sort_keys.push("hdr".into()),
         DynamicRangePref::Sdr => sort_keys.push("+hdr".into()),
     }
-    if !sort_keys.is_empty() {
-        args.push("-S".to_string());
-        args.push(sort_keys.join(","));
-    }
+    sort_keys.push("br".into());
+    args.push("-S".to_string());
+    args.push(sort_keys.join(","));
 
     match prefs.mode {
         DownloadMode::Audio => {
@@ -278,16 +290,12 @@ fn build_format_selector(prefs: &DownloadPreferences) -> String {
             }
             "bestaudio/best".into()
         }
-        DownloadMode::VideoMute => match prefs.max_height {
-            Some(h) if h > 0 => format!("bestvideo[height<={h}]/best[height<={h}]"),
-            _ => "bestvideo/best".into(),
-        },
-        _ => match prefs.max_height {
-            Some(h) if h > 0 => {
-                format!("bestvideo[height<={h}]+bestaudio/best[height<={h}]/best")
-            }
-            _ => "bestvideo*+bestaudio/best".into(),
-        },
+        DownloadMode::VideoMute => {
+            "bestvideo*[format_id!*=download][format_note!*=watermark]/best[format_id!*=download][format_note!*=watermark]/bestvideo*/best".into()
+        }
+        _ => {
+            "bestvideo*[format_id!*=download][format_note!*=watermark]+bestaudio/best[format_id!*=download][format_note!*=watermark]/bestvideo*+bestaudio/best".into()
+        }
     }
 }
 
@@ -748,10 +756,15 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
             continue;
         }
 
-        if let Some(h) = f.height
-            && h > 0
-        {
-            resolutions.insert(h);
+        let short_side = match (f.width, f.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => Some(w.min(h)),
+            (_, Some(h)) if h > 0 => Some(h),
+            (Some(w), None) if w > 0 => Some(w),
+            _ => None,
+        };
+
+        if let Some(res_dim) = short_side {
+            resolutions.insert(res_dim);
         }
         if let Some(ref lang) = f.language
             && !lang.is_empty()
@@ -771,9 +784,9 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
             (None, None) => (None, false),
         };
 
-        let resolution_label = match (f.width, f.height) {
-            (_, Some(h)) => Some(format!("{h}p")),
-            (Some(w), None) => Some(format!("{w}w")),
+        let resolution_label = match (f.width, f.height, short_side) {
+            (Some(w), Some(h), Some(s)) if h > w => Some(format!("{s}p ({w}x{h})")),
+            (_, _, Some(s)) => Some(format!("{s}p")),
             _ => None,
         };
 
@@ -872,18 +885,31 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
         });
     }
 
-    // Sort formats highest resolution & progressive-first
+    // Sort formats: clean non-watermarked first, then highest pixel resolution, bitrate, and FPS
     formats.sort_by(|a, b| {
-        b.height
-            .unwrap_or(0)
-            .cmp(&a.height.unwrap_or(0))
-            .then_with(|| (b.has_audio as u8).cmp(&(a.has_audio as u8)))
+        let wm_a = a.format_id.eq_ignore_ascii_case("download")
+            || a.label.to_ascii_lowercase().contains("watermark");
+        let wm_b = b.format_id.eq_ignore_ascii_case("download")
+            || b.label.to_ascii_lowercase().contains("watermark");
+        let area_a = (a.width.unwrap_or(0) as u64) * (a.height.unwrap_or(0) as u64);
+        let area_b = (b.width.unwrap_or(0) as u64) * (b.height.unwrap_or(0) as u64);
+        (wm_a as u8)
+            .cmp(&(wm_b as u8))
+            .then_with(|| area_b.cmp(&area_a))
+            .then_with(|| b.height.unwrap_or(0).cmp(&a.height.unwrap_or(0)))
             .then_with(|| {
                 b.bitrate_kbps
                     .unwrap_or(0.0)
                     .partial_cmp(&a.bitrate_kbps.unwrap_or(0.0))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
+            .then_with(|| {
+                b.fps
+                    .unwrap_or(0.0)
+                    .partial_cmp(&a.fps.unwrap_or(0.0))
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| (b.has_audio as u8).cmp(&(a.has_audio as u8)))
     });
 
     // Sort direct_urls so progressive (video+audio) high-res comes first (like Cobalt / TikWM)
@@ -1076,7 +1102,7 @@ pub fn move_or_copy_file(src: &Path, dst: &Path) -> Result<(), SocialDlError> {
 }
 
 pub fn sanitize_stderr(raw: &str) -> String {
-    // Strip any accidental token/cookie values from stderr messages before returning or storing
+    // Strip any accidental raw HTTP Cookie header values from stderr messages before returning or storing
     let last_err = raw
         .lines()
         .rev()
@@ -1084,7 +1110,8 @@ pub fn sanitize_stderr(raw: &str) -> String {
         .unwrap_or("External extractor exited with error")
         .trim();
 
-    if last_err.to_ascii_lowercase().contains("cookie") && last_err.contains('=') {
+    let lower = last_err.to_ascii_lowercase();
+    if (lower.contains("set-cookie:") || lower.contains("cookie:")) && last_err.contains('=') {
         "Authentication/cookie error returned by extractor (sensitive cookie details redacted)"
             .into()
     } else {
@@ -1095,6 +1122,8 @@ pub fn sanitize_stderr(raw: &str) -> String {
 pub fn looks_like_auth_error(stderr: &str) -> bool {
     let lower = stderr.to_ascii_lowercase();
     lower.contains("sign in")
+        || lower.contains("log in for access")
+        || lower.contains("comfortable for some audiences")
         || lower.contains("login required")
         || lower.contains("cookies")
         || lower.contains("private video")
