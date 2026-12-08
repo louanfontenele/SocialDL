@@ -9,9 +9,9 @@ use serde::Deserialize;
 use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    AudioFormat, CookiePolicy, DirectMediaUrl, DownloadMode, DownloadPreferences,
-    DynamicRangePref, EngineKind, MediaFormatOption, MediaInspection, MediaKind, SubtitleTrack,
-    TaskProgress, TaskState, TransformMode, VideoCodecPref,
+    AudioFormat, CookiePolicy, DirectMediaUrl, DownloadMode, DownloadPreferences, DynamicRangePref,
+    EngineKind, MediaFormatOption, MediaInspection, MediaKind, SubtitleTrack, TaskProgress,
+    TaskState, TransformMode, VideoCodecPref,
 };
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
@@ -147,7 +147,9 @@ pub fn build_download_args(
     append_optional_runtime_and_cookies(&mut args, config, deno_bin);
 
     // Speed limit (prefer task preference, fallback to global queue config)
-    if let Some(kbps) = prefs.speed_limit_kbps.or(config.queue.global_speed_limit_kbps)
+    if let Some(kbps) = prefs
+        .speed_limit_kbps
+        .or(config.queue.global_speed_limit_kbps)
         && kbps > 0
     {
         args.push("--limit-rate".to_string());
@@ -231,7 +233,8 @@ pub fn build_download_args(
                 .filter(|l| {
                     !l.is_empty()
                         && l.len() <= 16
-                        && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+                        && l.chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
                 })
                 .cloned()
                 .collect();
@@ -257,7 +260,9 @@ fn build_format_selector(prefs: &DownloadPreferences) -> String {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '_')
         {
-            if trimmed.contains('+') || matches!(prefs.mode, DownloadMode::Audio | DownloadMode::VideoMute) {
+            if trimmed.contains('+')
+                || matches!(prefs.mode, DownloadMode::Audio | DownloadMode::VideoMute)
+            {
                 return trimmed.to_string();
             }
             return format!("{trimmed}+bestaudio/{trimmed}");
@@ -304,7 +309,13 @@ fn append_optional_runtime_and_cookies(
                 if let Some(ref profile) = config.auth.browser_profile_name {
                     let clean_prof: String = profile
                         .chars()
-                        .filter(|c| c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' || *c == '.')
+                        .filter(|c| {
+                            c.is_ascii_alphanumeric()
+                                || *c == ' '
+                                || *c == '-'
+                                || *c == '_'
+                                || *c == '.'
+                        })
                         .collect();
                     if !clean_prof.is_empty() {
                         spec.push(':');
@@ -430,13 +441,12 @@ impl DownloadEngine for YtDlpEngine {
             });
         }
 
-        let dump: YtDlpJsonDump = serde_json::from_slice(&output.stdout).map_err(|e| {
-            SocialDlError::EngineExecution {
+        let dump: YtDlpJsonDump =
+            serde_json::from_slice(&output.stdout).map_err(|e| SocialDlError::EngineExecution {
                 tool: "yt-dlp".into(),
                 reason: format!("Failed decoding metadata JSON: {e}"),
                 retryable: false,
-            }
-        })?;
+            })?;
 
         Ok(map_ytdlp_dump_to_inspection(url, dump))
     }
@@ -676,7 +686,8 @@ impl DownloadEngine for YtDlpEngine {
             vars.insert("media_type", media_type_folder.to_string());
             vars.insert("index", (idx + 1).to_string());
 
-            let fname_tpl = if staged_files.len() > 1 && !ctx.filename_template.contains("{index}") {
+            let fname_tpl = if staged_files.len() > 1 && !ctx.filename_template.contains("{index}")
+            {
                 format!("{} ({}).{}", ctx.filename_template, idx + 1, ext)
             } else if ctx.filename_template.ends_with(".{ext}") {
                 ctx.filename_template.clone()
@@ -785,10 +796,9 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
             && stream_url.starts_with("https://")
             && !is_manifest_stream
         {
-            let requires_headers = f
-                .http_headers
-                .keys()
-                .any(|k| k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization"));
+            let requires_headers = f.http_headers.keys().any(|k| {
+                k.eq_ignore_ascii_case("cookie") || k.eq_ignore_ascii_case("authorization")
+            });
 
             direct_urls.push(DirectMediaUrl {
                 id: fid.clone(),
@@ -880,7 +890,11 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
     direct_urls.sort_by(|a, b| {
         ((b.has_video && b.has_audio) as u8)
             .cmp(&((a.has_video && a.has_audio) as u8))
-            .then_with(|| b.filesize_bytes.unwrap_or(0).cmp(&a.filesize_bytes.unwrap_or(0)))
+            .then_with(|| {
+                b.filesize_bytes
+                    .unwrap_or(0)
+                    .cmp(&a.filesize_bytes.unwrap_or(0))
+            })
     });
 
     let mut subtitles = Vec::new();

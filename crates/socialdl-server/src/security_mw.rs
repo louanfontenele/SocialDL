@@ -1,9 +1,9 @@
+use axum::Json;
 use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, Method, Request, StatusCode, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
-use axum::Json;
 use serde::Serialize;
 use socialdl_core::error::{ErrorExplanation, SocialDlError};
 use socialdl_core::platforms::PlatformRegistry;
@@ -187,10 +187,7 @@ pub async fn security_guard_middleware(
     resp
 }
 
-fn apply_cors_and_security_headers(
-    headers: &mut HeaderMap,
-    approved_origin: Option<HeaderValue>,
-) {
+fn apply_cors_and_security_headers(headers: &mut HeaderMap, approved_origin: Option<HeaderValue>) {
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),

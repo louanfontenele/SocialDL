@@ -386,3 +386,172 @@ export function startContextualMediaDetector(callbacks: {
     if (debounceTimer !== null) window.clearTimeout(debounceTimer);
   };
 }
+
+
+export interface HoveredMediaTarget {
+  element: Element;
+  kind: "video" | "media";
+  postUrl: string;
+  rect: DOMRect;
+}
+
+const POST_LINK_SELECTORS = [
+  'a[href*="/watch?v="]',
+  'a[href*="/shorts/"]',
+  'a[href*="/status/"]',
+  'a[href*="/reel/"]',
+  'a[href*="/reels/"]',
+  'a[href*="/p/"]',
+  'a[href*="/video/"]',
+  'a[href*="/photo/"]',
+  'a[href*="/comments/"]',
+  'a[href*="/pin/"]',
+  'a[href*="/post/"]',
+  'a[href*="/clip/"]',
+  'a[href*="/videos/"]',
+].join(", ");
+
+/**
+ * Resolves the canonical social post permalink associated with a specific `<video>`, player,
+ * or high-resolution image element in multi-post feeds and single-post watch pages.
+ */
+export function resolvePostUrlFromMediaElement(mediaEl: Element): string | null {
+  const adapter = detectPlatformForHost(window.location.hostname);
+  if (!adapter) return null;
+
+  // 1. Reddit custom element attributes
+  const shreddit = mediaEl.closest("shreddit-post");
+  if (shreddit) {
+    const permalink = shreddit.getAttribute("permalink") || shreddit.getAttribute("content-href");
+    if (permalink) {
+      return permalink.startsWith("http")
+        ? permalink
+        : `${window.location.origin}${permalink}`;
+    }
+  }
+
+  // 2. YouTube watch / shorts / feed card containers
+  if (adapter.id === "youtube") {
+    const ytCard = mediaEl.closest(
+      "ytd-rich-item-renderer, ytd-video-renderer, ytd-compact-video-renderer, ytd-grid-video-renderer, ytd-reel-item-renderer",
+    );
+    const thumbLink = ytCard?.querySelector<HTMLAnchorElement>(
+      'a#thumbnail[href*="/watch"], a[href*="/shorts/"]',
+    );
+    if (thumbLink?.href) return thumbLink.href;
+    return resolveCurrentPageMediaUrl();
+  }
+
+  // 3. Walk up to enclosing post container (`article`, tweet, feed card) and find its canonical permalink
+  const card = mediaEl.closest(
+    'article, [data-testid="tweet"], [data-e2e="recommend-list-item-container"], [data-testid="post-container"], [role="article"]',
+  );
+  if (card) {
+    if (adapter.resolvePostUrl) {
+      const viaAdapter = adapter.resolvePostUrl(card);
+      if (viaAdapter) return viaAdapter;
+    }
+    const link = card.querySelector<HTMLAnchorElement>(POST_LINK_SELECTORS);
+    if (link?.href) {
+      if (adapter.id === "x_twitter") {
+        const m = link.href.match(/https:\/\/[^/]+\/[^/]+\/status\/\d+/);
+        if (m) return m[0];
+      }
+      return link.href;
+    }
+  }
+
+  // 4. Fallback to current page URL if the current route is itself a valid media page
+  return resolveCurrentPageMediaUrl();
+}
+
+function isUsableMediaRect(rect: DOMRect, minWidth: number, minHeight: number): boolean {
+  if (rect.width < minWidth || rect.height < minHeight) return false;
+  // Ensure at least part of the top area of the video is within the visible viewport
+  return (
+    rect.bottom > 48 &&
+    rect.top < window.innerHeight - 48 &&
+    rect.right > 64 &&
+    rect.left < window.innerWidth - 64
+  );
+}
+
+/**
+ * Finds the active `<video>` or player/media element under pointer coordinates `(clientX, clientY)`,
+ * piercing transparent click-shield overlays used by YouTube, Instagram Reels, TikTok, X, and Reddit.
+ */
+export function detectHoveredMediaAtPoint(
+  clientX: number,
+  clientY: number,
+  eventTarget: EventTarget | null,
+): HoveredMediaTarget | null {
+  if (typeof document !== "undefined" && document.fullscreenElement) {
+    return null;
+  }
+
+  // 1. Check all `<video>` elements (including inside open shadow roots of custom players like shreddit-player)
+  const videos: Element[] = Array.from(document.querySelectorAll("video"));
+  for (const customPlayer of document.querySelectorAll("shreddit-player")) {
+    const innerVid = customPlayer.shadowRoot?.querySelector("video");
+    if (innerVid) videos.push(innerVid);
+    else videos.push(customPlayer);
+  }
+
+  let bestVideo: { el: Element; rect: DOMRect; area: number } | null = null;
+  for (const vid of videos) {
+    const rect = vid.getBoundingClientRect();
+    if (!isUsableMediaRect(rect, 150, 110)) continue;
+    if (
+      clientX >= rect.left &&
+      clientX <= rect.right &&
+      clientY >= rect.top &&
+      clientY <= rect.bottom
+    ) {
+      const area = rect.width * rect.height;
+      if (!bestVideo || area < bestVideo.area) {
+        bestVideo = { el: vid, rect, area };
+      }
+    }
+  }
+
+  if (bestVideo) {
+    // Prefer the visual player container rect if the video sits inside #movie_player or similar letterboxed frame
+    const playerFrame = bestVideo.el.closest(
+      "#movie_player, [data-testid='videoPlayer'], [data-e2e='browse-video'], shreddit-player",
+    );
+    const finalEl = playerFrame ?? bestVideo.el;
+    const finalRect = finalEl.getBoundingClientRect();
+    const postUrl = resolvePostUrlFromMediaElement(finalEl);
+    if (postUrl) {
+      return {
+        element: finalEl,
+        kind: "video",
+        postUrl,
+        rect: isUsableMediaRect(finalRect, 150, 110) ? finalRect : bestVideo.rect,
+      };
+    }
+  }
+
+  // 2. Check high-resolution post images / carousels when hovering directly over an article/tweet photo
+  if (eventTarget instanceof Element) {
+    const photoContainer = eventTarget.closest(
+      '[data-testid="tweetPhoto"], article img, shreddit-gallery, [data-testid="post-media-container"]',
+    );
+    if (photoContainer) {
+      const rect = photoContainer.getBoundingClientRect();
+      if (isUsableMediaRect(rect, 240, 200)) {
+        const postUrl = resolvePostUrlFromMediaElement(photoContainer);
+        if (postUrl) {
+          return {
+            element: photoContainer,
+            kind: "media",
+            postUrl,
+            rect,
+          };
+        }
+      }
+    }
+  }
+
+  return null;
+}

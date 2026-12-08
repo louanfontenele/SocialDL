@@ -145,10 +145,7 @@ impl QueueManager {
                 }) {
                     return Err(SocialDlError::Validation(format!(
                         "Duplicate download prevented: '{}' is already queued or downloaded (pass allow_duplicate=true to download again).",
-                        existing
-                            .title
-                            .as_deref()
-                            .unwrap_or(&existing.canonical_url)
+                        existing.title.as_deref().unwrap_or(&existing.canonical_url)
                     )));
                 }
             }
@@ -388,7 +385,11 @@ impl QueueManager {
         Ok(count)
     }
 
-    pub async fn set_priority(&self, id: &Uuid, priority: i32) -> Result<DownloadTask, SocialDlError> {
+    pub async fn set_priority(
+        &self,
+        id: &Uuid,
+        priority: i32,
+    ) -> Result<DownloadTask, SocialDlError> {
         let mut tasks = self.tasks.write().await;
         let task = tasks
             .get_mut(id)
@@ -508,7 +509,9 @@ impl QueueManager {
             Arc::new(move |new_state, prog| {
                 let mgr_inner = Arc::clone(&mgr_for_cb);
                 tokio::spawn(async move {
-                    mgr_inner.update_live_progress(task_id, new_state, prog).await;
+                    mgr_inner
+                        .update_live_progress(task_id, new_state, prog)
+                        .await;
                 });
             });
 
@@ -644,49 +647,32 @@ impl QueueManager {
 
     async fn mark_task_failed(&self, id: Uuid, err: SocialDlError, can_auto_retry: bool) {
         let explanation = err.explain();
-        let mut should_schedule_retry = None;
-
-        {
-            let mut tasks = self.tasks.write().await;
-            if let Some(t) = tasks.get_mut(&id) {
-                if t.state == TaskState::Cancelled {
-                    return;
-                }
-                if can_auto_retry && t.retry_count < t.max_retries {
-                    t.retry_count += 1;
-                    t.state = TaskState::Retrying;
-                    let backoff_secs = 2u64.saturating_pow(t.retry_count).min(30);
-                    t.progress.stage_label = format!(
-                        "Retrying automatically ({}/{}) in {}s",
-                        t.retry_count, t.max_retries, backoff_secs
-                    );
-                    t.error = Some(explanation);
-                    t.updated_at = Utc::now();
-                    let _ = self.storage.upsert_task(t);
-                    self.emit_event(BridgeEvent::TaskUpdated(Box::new(t.clone())));
-                    should_schedule_retry = Some(backoff_secs);
-                } else {
-                    t.state = TaskState::Failed;
-                    t.progress.stage_label = "Failed".into();
-                    t.error = Some(explanation);
-                    t.updated_at = Utc::now();
-                    let _ = self.storage.upsert_task(t);
-                    self.emit_event(BridgeEvent::TaskUpdated(Box::new(t.clone())));
-                }
+        let mut tasks = self.tasks.write().await;
+        if let Some(t) = tasks.get_mut(&id) {
+            if t.state == TaskState::Cancelled {
+                return;
+            }
+            if can_auto_retry && t.retry_count < t.max_retries {
+                t.retry_count += 1;
+                t.state = TaskState::Retrying;
+                let backoff_secs = 2u64.saturating_pow(t.retry_count).min(30);
+                t.progress.stage_label = format!(
+                    "Retrying automatically ({}/{}) in {}s",
+                    t.retry_count, t.max_retries, backoff_secs
+                );
+                t.error = Some(explanation);
+                t.updated_at = Utc::now();
+                let _ = self.storage.upsert_task(t);
+                self.emit_event(BridgeEvent::TaskUpdated(Box::new(t.clone())));
+            } else {
+                t.state = TaskState::Failed;
+                t.progress.stage_label = "Failed".into();
+                t.error = Some(explanation);
+                t.updated_at = Utc::now();
+                let _ = self.storage.upsert_task(t);
+                self.emit_event(BridgeEvent::TaskUpdated(Box::new(t.clone())));
             }
         }
-
-        if let Some(delay_secs) = should_schedule_retry {
-            let mgr = self.clone_handle_for_retry(id, delay_secs);
-            let _ = mgr;
-        }
-    }
-
-    fn clone_handle_for_retry(&self, id: Uuid, delay_secs: u64) {
-        let tx = self.event_tx.clone();
-        // Wait backoff then mark Queued if still Retrying; scheduler_loop picks up on next wake or timer
-        // Note: handled inside execute_single_task caller below using direct async sleep when needed.
-        let _ = (id, delay_secs, tx);
     }
 }
 
@@ -723,7 +709,7 @@ impl QueueManager {
     }
 }
 
-fn cleanup_orphaned_staging_dirs(temp_dir: & std::path::Path) {
+fn cleanup_orphaned_staging_dirs(temp_dir: &std::path::Path) {
     if let Ok(entries) = std::fs::read_dir(temp_dir) {
         for entry in entries.flatten() {
             let p = entry.path();

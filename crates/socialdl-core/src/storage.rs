@@ -140,7 +140,10 @@ impl Storage {
     }
 
     /// Generates and persists a single-use short-lived pairing code (TTL = 5 minutes).
-    pub fn issue_pairing_code(&self, ttl_seconds: i64) -> Result<PendingPairingCode, SocialDlError> {
+    pub fn issue_pairing_code(
+        &self,
+        ttl_seconds: i64,
+    ) -> Result<PendingPairingCode, SocialDlError> {
         let code = generate_pairing_code();
         let normalized = normalize_pairing_code(&code);
         let code_hash = sha256_hex(&normalized);
@@ -375,7 +378,10 @@ impl Storage {
             .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
 
         let count = if client_id_or_all == "all" {
-            conn.execute("UPDATE paired_clients SET revoked = 1 WHERE revoked = 0", [])?
+            conn.execute(
+                "UPDATE paired_clients SET revoked = 1 WHERE revoked = 0",
+                [],
+            )?
         } else {
             conn.execute(
                 "UPDATE paired_clients SET revoked = 1 WHERE id = ?1",
@@ -422,8 +428,8 @@ impl Storage {
             .lock()
             .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
 
-        let mut stmt = conn
-            .prepare("SELECT payload_json FROM tasks ORDER BY priority DESC, created_at DESC")?;
+        let mut stmt =
+            conn.prepare("SELECT payload_json FROM tasks ORDER BY priority DESC, created_at DESC")?;
         let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
 
         let mut tasks = Vec::new();
@@ -580,7 +586,9 @@ impl Storage {
             .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
 
         let deleted = match platform_filter {
-            Some(pid) => conn.execute("DELETE FROM history WHERE platform_id = ?1", params![pid])?,
+            Some(pid) => {
+                conn.execute("DELETE FROM history WHERE platform_id = ?1", params![pid])?
+            }
             None => conn.execute("DELETE FROM history", [])?,
         };
         Ok(deleted)

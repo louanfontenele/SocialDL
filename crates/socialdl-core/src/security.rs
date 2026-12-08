@@ -204,7 +204,11 @@ pub fn resolve_safe_output_path(
     Ok(decollide_path(&target))
 }
 
-fn substitute_template(template: &str, vars: &HashMap<&str, String>, max_var_chars: usize) -> String {
+fn substitute_template(
+    template: &str,
+    vars: &HashMap<&str, String>,
+    max_var_chars: usize,
+) -> String {
     let mut result = template.to_string();
     let keys = [
         "platform",

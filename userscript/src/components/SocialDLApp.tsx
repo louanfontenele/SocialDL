@@ -34,7 +34,11 @@ import {
   XCircle,
 } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { BridgeApiError, type LocalBridgeClient } from "../api/client";
+import {
+  BridgeApiError,
+  type LocalBridgeClient,
+  type OverlayCornerPref,
+} from "../api/client";
 import {
   type AppConfig,
   type DependencyInfo,
@@ -57,6 +61,7 @@ import {
 } from "../platforms/detector";
 import { InspectionModal } from "./InspectionModal";
 import { PairingModal } from "./PairingModal";
+import { VideoCornerOverlay } from "./VideoCornerOverlay";
 
 interface SocialDLAppProps {
   client: LocalBridgeClient;
@@ -77,6 +82,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const resolvedTheme = themePref === "system" ? (systemDark ? "dark" : "light") : themePref;
 
   const [locale, setLocale] = useState<SupportedLocale>("en-US");
+  const [overlayCorner, setOverlayCorner] = useState<OverlayCornerPref>("top-right");
   const t = TRANSLATIONS[locale];
 
   const [connState, setConnState] = useState<BridgeConnectionState>("checking");
@@ -191,12 +197,14 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   useEffect(() => {
     void (async () => {
       await client.init();
-      const [savedTheme, savedLang] = await Promise.all([
+      const [savedTheme, savedLang, savedCorner] = await Promise.all([
         client.getStoredTheme(),
         client.getStoredLocale(),
+        client.getStoredOverlayCorner(),
       ]);
       setThemePref(savedTheme);
       setLocale(savedLang);
+      setOverlayCorner(savedCorner);
       await refreshBridgeData();
     })();
     return () => client.stopSse();
@@ -463,6 +471,20 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       className={`${resolvedTheme} relative`}
       style={{ transform: "translateZ(0)" }}
     >
+      {/* Modern Top-Right / Top-Left Video & Media Hover Overlay Pill */}
+      <VideoCornerOverlay
+        corner={overlayCorner}
+        onToggleCorner={() => {
+          const next: OverlayCornerPref =
+            overlayCorner === "top-right" ? "top-left" : "top-right";
+          setOverlayCorner(next);
+          void client.setStoredOverlayCorner(next);
+        }}
+        onQuickDownload={(url, prefs) => handleSubmitDownload(url, prefs)}
+        onInspect={(url) => void handleOpenInspector(url)}
+        t={t}
+      />
+
       {/* Floating Fallback Action Pill (bottom-right, unobtrusive, always available if platform layout changes) */}
       <div className="fixed right-4 bottom-4 z-[2147483640] flex items-center gap-1.5 rounded-full border border-border bg-surface/95 p-1.5 text-foreground shadow-overlay backdrop-blur-md">
         {currentPageMediaUrl && (
@@ -1240,6 +1262,23 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                           </select>
                         </label>
                       </div>
+
+                      <label className="flex flex-col gap-1">
+                        <span className="text-muted">{t.settingsOverlayCorner}</span>
+                        <select
+                          value={overlayCorner}
+                          onChange={(e) => {
+                            const next = e.target.value as OverlayCornerPref;
+                            setOverlayCorner(next);
+                            void client.setStoredOverlayCorner(next);
+                          }}
+                          className="rounded-lg border border-border bg-field px-2 py-1.5 text-foreground"
+                        >
+                          <option value="top-right">{t.cornerTopRight}</option>
+                          <option value="top-left">{t.cornerTopLeft}</option>
+                          <option value="disabled">{t.cornerDisabled}</option>
+                        </select>
+                      </label>
 
                       {settings && (
                         <>

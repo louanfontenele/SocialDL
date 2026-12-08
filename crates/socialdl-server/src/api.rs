@@ -23,9 +23,7 @@ use tokio_stream::wrappers::BroadcastStream;
 use uuid::Uuid;
 
 use crate::AppState;
-use crate::security_mw::{
-    error_to_response, extract_and_verify_bearer, security_guard_middleware,
-};
+use crate::security_mw::{error_to_response, extract_and_verify_bearer, security_guard_middleware};
 use crate::system::{build_diagnostic_report, open_path_in_os, set_autostart_enabled};
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -48,7 +46,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(post_dependencies_update),
         )
         .route("/api/v1/media/inspect", post(post_media_inspect))
-        .route("/api/v1/downloads", post(post_create_download).get(get_downloads))
+        .route(
+            "/api/v1/downloads",
+            post(post_create_download).get(get_downloads),
+        )
         .route("/api/v1/downloads/bulk", post(post_bulk_downloads))
         .route("/api/v1/downloads/cancel-all", post(post_cancel_all))
         .route("/api/v1/downloads/retry-failed", post(post_retry_failed))
@@ -56,10 +57,16 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/downloads/clear-completed",
             post(post_clear_completed),
         )
-        .route("/api/v1/downloads/{id}", get(get_download_by_id).delete(delete_download_by_id))
+        .route(
+            "/api/v1/downloads/{id}",
+            get(get_download_by_id).delete(delete_download_by_id),
+        )
         .route("/api/v1/downloads/{id}/cancel", post(post_cancel_download))
         .route("/api/v1/downloads/{id}/retry", post(post_retry_download))
-        .route("/api/v1/downloads/{id}/priority", post(post_priority_download))
+        .route(
+            "/api/v1/downloads/{id}/priority",
+            post(post_priority_download),
+        )
         .route("/api/v1/downloads/{id}/open", post(post_open_download))
         .route("/api/v1/queue/pause", post(post_pause_queue))
         .route("/api/v1/queue/resume", post(post_resume_queue))
@@ -69,7 +76,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/settings/export", get(get_export_settings))
         .route("/api/v1/settings/import", post(post_import_settings))
         .route("/api/v1/diagnostics", get(get_diagnostics))
-        .route("/api/v1/system/open-downloads", post(post_open_downloads_dir))
+        .route(
+            "/api/v1/system/open-downloads",
+            post(post_open_downloads_dir),
+        )
         .route("/api/v1/system/autostart", post(post_set_autostart))
         .route("/api/v1/system/shutdown", post(post_shutdown))
         .layer(DefaultBodyLimit::max(262_144))
@@ -139,10 +149,7 @@ async fn post_pairing(
         return error_to_response(err);
     }
 
-    let name = body
-        .client_name
-        .as_deref()
-        .unwrap_or("SocialDL Userscript");
+    let name = body.client_name.as_deref().unwrap_or("SocialDL Userscript");
     match state
         .storage
         .redeem_pairing_code(&body.code, name, body.browser_hint.as_deref())
@@ -158,10 +165,7 @@ async fn post_pairing(
     }
 }
 
-async fn post_rotate_token(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_rotate_token(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let client = match extract_and_verify_bearer(&state, &headers) {
         Ok(c) => c,
         Err(e) => return error_to_response(e),
@@ -176,10 +180,7 @@ async fn post_rotate_token(
     }
 }
 
-async fn post_revoke_token(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_revoke_token(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     let client = match extract_and_verify_bearer(&state, &headers) {
         Ok(c) => c,
         Err(e) => return error_to_response(e),
@@ -190,10 +191,7 @@ async fn post_revoke_token(
     }
 }
 
-async fn get_capabilities(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_capabilities(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -219,20 +217,14 @@ async fn get_capabilities(
     .into_response()
 }
 
-async fn get_platforms(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_platforms(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
     Json(PlatformRegistry::all()).into_response()
 }
 
-async fn get_dependencies(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_dependencies(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -240,7 +232,10 @@ async fn get_dependencies(
     let mut deps = state.deps.discover_all(&cfg).await;
     let cached = state.cached_updates.read().await;
     for dep in &mut deps {
-        if let Some(u) = cached.iter().find(|u| u.tool == dep.name && u.update_available) {
+        if let Some(u) = cached
+            .iter()
+            .find(|u| u.tool == dep.name && u.update_available)
+        {
             dep.update_available = u.latest_version.clone();
         }
     }
@@ -384,7 +379,9 @@ async fn post_dependencies_update(
                 .await
             {
                 Ok(r) => results.push(r),
-                Err(e) => errors.push(serde_json::json!({ "tool": u.tool, "error": e.to_string() })),
+                Err(e) => {
+                    errors.push(serde_json::json!({ "tool": u.tool, "error": e.to_string() }))
+                }
             }
         }
     }
@@ -449,10 +446,7 @@ async fn post_bulk_downloads(
     }
 }
 
-async fn get_downloads(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_downloads(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -571,10 +565,7 @@ async fn post_open_download(
     }
 }
 
-async fn post_cancel_all(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_cancel_all(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -584,10 +575,7 @@ async fn post_cancel_all(
     }
 }
 
-async fn post_retry_failed(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_retry_failed(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -597,10 +585,7 @@ async fn post_retry_failed(
     }
 }
 
-async fn post_clear_completed(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_clear_completed(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -610,10 +595,7 @@ async fn post_clear_completed(
     }
 }
 
-async fn post_pause_queue(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_pause_queue(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -621,10 +603,7 @@ async fn post_pause_queue(
     Json(serde_json::json!({ "paused": true })).into_response()
 }
 
-async fn post_resume_queue(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_resume_queue(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -632,10 +611,7 @@ async fn post_resume_queue(
     Json(serde_json::json!({ "paused": false })).into_response()
 }
 
-async fn get_sse_events(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_sse_events(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -715,10 +691,7 @@ async fn delete_history(
     }
 }
 
-async fn get_settings(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -744,10 +717,7 @@ async fn patch_settings(
     Json(updated).into_response()
 }
 
-async fn get_export_settings(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_export_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -773,10 +743,7 @@ async fn post_import_settings(
     Json(imported).into_response()
 }
 
-async fn get_diagnostics(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn get_diagnostics(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
@@ -836,10 +803,7 @@ async fn post_set_autostart(
     }
 }
 
-async fn post_shutdown(
-    State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
-) -> Response {
+async fn post_shutdown(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }

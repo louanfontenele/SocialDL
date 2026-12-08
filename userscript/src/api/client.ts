@@ -16,6 +16,9 @@ const STORAGE_TOKEN_KEY = "socialdl_bridge_token_v1";
 const STORAGE_PORT_KEY = "socialdl_bridge_port_v1";
 const STORAGE_THEME_KEY = "socialdl_ui_theme_v1";
 const STORAGE_LANG_KEY = "socialdl_ui_lang_v1";
+const STORAGE_CORNER_KEY = "socialdl_overlay_corner_v1";
+
+export type OverlayCornerPref = "top-right" | "top-left" | "disabled";
 
 export class BridgeApiError extends Error {
   public readonly explanation: ErrorExplanation;
@@ -66,6 +69,14 @@ export class LocalBridgeClient {
 
   async setStoredLocale(locale: "en-US" | "pt-BR"): Promise<void> {
     await gmSet(STORAGE_LANG_KEY, locale);
+  }
+
+  async getStoredOverlayCorner(): Promise<OverlayCornerPref> {
+    return gmGet<OverlayCornerPref>(STORAGE_CORNER_KEY, "top-right");
+  }
+
+  async setStoredOverlayCorner(corner: OverlayCornerPref): Promise<void> {
+    await gmSet(STORAGE_CORNER_KEY, corner);
   }
 
   private baseUrl(): string {

@@ -42,7 +42,11 @@ pub struct SingleInstanceGuard {
 }
 
 impl SingleInstanceGuard {
-    pub async fn acquire(dirs: &AppDirectories, host: &str, port: u16) -> Result<Self, SocialDlError> {
+    pub async fn acquire(
+        dirs: &AppDirectories,
+        host: &str,
+        port: u16,
+    ) -> Result<Self, SocialDlError> {
         let lock_path = dirs.lock_file();
         if lock_path.exists()
             && let Ok(raw) = std::fs::read_to_string(&lock_path)
@@ -249,7 +253,9 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
     {
         let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
             .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            });
         if let Some(cfg_root) = xdg_config {
             let autostart_dir = cfg_root.join("autostart");
             let desktop_file = autostart_dir.join("socialdl.desktop");
@@ -299,7 +305,9 @@ pub fn is_autostart_enabled() -> bool {
     {
         let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
             .map(std::path::PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")));
+            .or_else(|| {
+                std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config"))
+            });
         xdg_config
             .map(|c| c.join("autostart/socialdl.desktop").exists())
             .unwrap_or(false)

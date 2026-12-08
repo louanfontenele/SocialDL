@@ -239,7 +239,9 @@ async fn run_cli(cli: Cli) -> Result<(), SocialDlError> {
                 issued.expires_at.format("%Y-%m-%d %H:%M:%S UTC")
             );
             println!("====================================================");
-            println!("Open any supported social platform in your browser, click the SocialDL icon, and enter this code.");
+            println!(
+                "Open any supported social platform in your browser, click the SocialDL icon, and enter this code."
+            );
         }
         Commands::Revoke { target } => {
             if target == "list" {
@@ -340,7 +342,9 @@ async fn run_cli(cli: Cli) -> Result<(), SocialDlError> {
                             .check_for_updates(&config)
                             .await
                             .into_iter()
-                            .filter(|u| u.update_available && u.can_auto_install && u.tool != "ffprobe")
+                            .filter(|u| {
+                                u.update_available && u.can_auto_install && u.tool != "ffprobe"
+                            })
                             .map(|u| u.tool)
                             .collect()
                     } else {
@@ -475,10 +479,7 @@ async fn run_cli(cli: Cli) -> Result<(), SocialDlError> {
                     config.network.host, config.network.port
                 );
                 println!("Downloads   : {}", config.paths.download_dir.display());
-                println!(
-                    "Auto-Update : {}",
-                    config.dependencies.auto_update_managed
-                );
+                println!("Auto-Update : {}", config.dependencies.auto_update_managed);
             }
         }
         Commands::Doctor { json } => {
@@ -517,7 +518,11 @@ async fn run_cli(cli: Cli) -> Result<(), SocialDlError> {
         }
         Commands::OpenDir => {
             std::fs::create_dir_all(&config.paths.download_dir)?;
-            open_path_in_os(&config.paths.download_dir, &config.paths.download_dir, false)?;
+            open_path_in_os(
+                &config.paths.download_dir,
+                &config.paths.download_dir,
+                false,
+            )?;
             println!("Opened {}", config.paths.download_dir.display());
         }
         Commands::Version => {

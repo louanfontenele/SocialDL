@@ -253,9 +253,7 @@ impl DependencyManager {
                 .await
                 .ok();
 
-            let latest_version = release
-                .as_ref()
-                .map(|r| normalize_version_tag(&r.tag_name));
+            let latest_version = release.as_ref().map(|r| normalize_version_tag(&r.tag_name));
             let update_available = match (&dep.version, &latest_version) {
                 (Some(cur), Some(lat)) => is_remote_newer(cur, lat),
                 (None, Some(_)) => false,
@@ -391,13 +389,14 @@ impl DependencyManager {
                 extract_tar_xz(&tmp_download, &extract_dir).await?;
                 let _ = std::fs::remove_file(&tmp_download);
 
-                let found_ffmpeg = find_file_recursive(&extract_dir, "ffmpeg").ok_or_else(|| {
-                    SocialDlError::EngineExecution {
-                        tool: "tar".into(),
-                        reason: "ffmpeg binary not found in archive".into(),
-                        retryable: false,
-                    }
-                })?;
+                let found_ffmpeg =
+                    find_file_recursive(&extract_dir, "ffmpeg").ok_or_else(|| {
+                        SocialDlError::EngineExecution {
+                            tool: "tar".into(),
+                            reason: "ffmpeg binary not found in archive".into(),
+                            retryable: false,
+                        }
+                    })?;
                 let found_ffprobe =
                     find_file_recursive(&extract_dir, "ffprobe").ok_or_else(|| {
                         SocialDlError::EngineExecution {
@@ -439,12 +438,27 @@ impl DependencyManager {
         tool: &str,
         channel: UpdateChannel,
     ) -> Result<GithubRelease, SocialDlError> {
-        let repo = match (tool, channel) {
-            ("yt-dlp", UpdateChannel::Nightly) => "yt-dlp/yt-dlp-nightly-builds",
-            ("yt-dlp", _) => "yt-dlp/yt-dlp",
-            ("gallery-dl", _) => "mikf/gallery-dl",
-            ("deno", _) => "denoland/deno",
-            ("ffmpeg" | "ffprobe", _) => "BtbN/FFmpeg-Builds",
+        let (source_label, api_url) = match (tool, channel) {
+            ("yt-dlp", UpdateChannel::Nightly) => (
+                "yt-dlp/yt-dlp-nightly-builds",
+                "https://api.github.com/repos/yt-dlp/yt-dlp-nightly-builds/releases/latest",
+            ),
+            ("yt-dlp", _) => (
+                "yt-dlp/yt-dlp",
+                "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest",
+            ),
+            ("gallery-dl", _) => (
+                "codeberg.org/mikf/gallery-dl",
+                "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases/latest",
+            ),
+            ("deno", _) => (
+                "denoland/deno",
+                "https://api.github.com/repos/denoland/deno/releases/latest",
+            ),
+            ("ffmpeg" | "ffprobe", _) => (
+                "BtbN/FFmpeg-Builds",
+                "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest",
+            ),
             _ => {
                 return Err(SocialDlError::Validation(format!(
                     "No official release feed configured for '{tool}'"
@@ -452,16 +466,15 @@ impl DependencyManager {
             }
         };
 
-        let api_url = format!("https://api.github.com/repos/{repo}/releases/latest");
         let resp = self
             .http
-            .get(&api_url)
-            .header("Accept", "application/vnd.github+json")
+            .get(api_url)
+            .header("Accept", "application/json")
             .send()
             .await
             .map_err(|e| SocialDlError::EngineExecution {
                 tool: "Dependency Updater".into(),
-                reason: format!("Failed querying GitHub Releases for {repo}: {e}"),
+                reason: format!("Failed querying releases for {source_label}: {e}"),
                 retryable: true,
             })?;
 
@@ -469,7 +482,7 @@ impl DependencyManager {
             return Err(SocialDlError::EngineExecution {
                 tool: "Dependency Updater".into(),
                 reason: format!(
-                    "GitHub Releases API returned HTTP {} for {repo}",
+                    "Official releases API returned HTTP {} for {source_label}",
                     resp.status()
                 ),
                 retryable: true,
@@ -480,7 +493,7 @@ impl DependencyManager {
             .await
             .map_err(|e| SocialDlError::EngineExecution {
                 tool: "Dependency Updater".into(),
-                reason: format!("Failed parsing release metadata for {repo}: {e}"),
+                reason: format!("Failed parsing release metadata for {source_label}: {e}"),
                 retryable: false,
             })
     }
@@ -553,16 +566,16 @@ impl DependencyManager {
             std::fs::create_dir_all(parent)?;
         }
 
-        let resp =
-            self.http
-                .get(url)
-                .send()
-                .await
-                .map_err(|e| SocialDlError::EngineExecution {
-                    tool: "Dependency Downloader".into(),
-                    reason: format!("Download request failed: {e}"),
-                    retryable: true,
-                })?;
+        let resp = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| SocialDlError::EngineExecution {
+                tool: "Dependency Downloader".into(),
+                reason: format!("Download request failed: {e}"),
+                retryable: true,
+            })?;
 
         if !resp.status().is_success() {
             return Err(SocialDlError::EngineExecution {
@@ -574,6 +587,7 @@ impl DependencyManager {
 
         let total = resp.content_length();
         let mut downloaded = 0u64;
+        let mut last_reported_pct = 0u32;
         let mut hasher = Sha256::new();
         let mut file = std::fs::File::create(dest)?;
         let mut stream = resp.bytes_stream();
@@ -592,7 +606,11 @@ impl DependencyManager {
                 && t > 0
             {
                 let pct = 15.0 + (downloaded as f64 / t as f64) * 68.0;
-                on_progress("Downloading verified package", Some(pct));
+                let rounded = pct.round() as u32;
+                if rounded >= last_reported_pct + 4 {
+                    last_reported_pct = rounded;
+                    on_progress("Downloading verified package", Some(pct));
+                }
             }
         }
         file.sync_all()?;
@@ -720,15 +738,15 @@ pub fn can_install_portable_asset(tool: &str) -> bool {
     let os = std::env::consts::OS;
     let arch = std::env::consts::ARCH;
     let effective = if tool == "ffprobe" { "ffmpeg" } else { tool };
-    match (effective, os, arch) {
-        ("yt-dlp", "windows" | "macos", _) => true,
-        ("yt-dlp", "linux", "x86_64" | "aarch64") => true,
-        ("gallery-dl", "windows", _) => true,
-        ("gallery-dl", "linux", "x86_64") => true,
-        ("deno", "windows" | "linux" | "macos", "x86_64" | "aarch64") => true,
-        ("ffmpeg", "windows" | "linux", "x86_64" | "aarch64") => true,
-        _ => false,
-    }
+    matches!(
+        (effective, os, arch),
+        ("yt-dlp", "windows" | "macos", _)
+            | ("yt-dlp", "linux", "x86_64" | "aarch64")
+            | ("gallery-dl", "windows", _)
+            | ("gallery-dl", "linux", "x86_64")
+            | ("deno", "windows" | "linux" | "macos", "x86_64" | "aarch64")
+            | ("ffmpeg", "windows" | "linux", "x86_64" | "aarch64")
+    )
 }
 
 fn package_manager_hint(tool: &str) -> String {
@@ -737,7 +755,9 @@ fn package_manager_hint(tool: &str) -> String {
         "linux" => format!(
             "Install via your distribution package manager (e.g., `apt install {tool}`, `pacman -S {tool}`, `dnf install {tool}`, or `pipx install {tool}`)"
         ),
-        _ => format!("Install via Winget (`winget install {tool}`) or place the binary in SocialDL's tools directory."),
+        _ => format!(
+            "Install via Winget (`winget install {tool}`) or place the binary in SocialDL's tools directory."
+        ),
     }
 }
 
@@ -755,9 +775,7 @@ pub fn parse_sha256_manifest(manifest: &str, target_filename: &str) -> Option<St
             if let Some(rest) = parts.next() {
                 let clean_name = rest.trim_start_matches('*').trim_start_matches("./");
                 if clean_name == target_filename
-                    || Path::new(clean_name)
-                        .file_name()
-                        .and_then(|n| n.to_str())
+                    || Path::new(clean_name).file_name().and_then(|n| n.to_str())
                         == Some(target_filename)
                 {
                     return Some(first.to_ascii_lowercase());
@@ -859,14 +877,13 @@ fn extract_single_from_zip(
         retryable: false,
     })?;
 
-    let mut entry =
-        archive
-            .by_name(inner_name)
-            .map_err(|e| SocialDlError::EngineExecution {
-                tool: "Zip Extractor".into(),
-                reason: format!("Entry '{inner_name}' missing in zip: {e}"),
-                retryable: false,
-            })?;
+    let mut entry = archive
+        .by_name(inner_name)
+        .map_err(|e| SocialDlError::EngineExecution {
+            tool: "Zip Extractor".into(),
+            reason: format!("Entry '{inner_name}' missing in zip: {e}"),
+            retryable: false,
+        })?;
 
     let mut out = std::fs::File::create(dest)?;
     std::io::copy(&mut entry, &mut out)?;
@@ -1063,10 +1080,7 @@ fn extract_clean_version(name: &str, line: &str) -> String {
         }
         "deno" => {
             // e.g. "deno 2.2.1 (stable, release, x86_64-pc-windows-msvc)"
-            line.split_whitespace()
-                .nth(1)
-                .unwrap_or(line)
-                .to_string()
+            line.split_whitespace().nth(1).unwrap_or(line).to_string()
         }
         _ => line
             .split_whitespace()

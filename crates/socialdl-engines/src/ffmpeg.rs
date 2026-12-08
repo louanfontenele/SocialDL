@@ -162,20 +162,14 @@ impl FfmpegEngine {
             return Ok(());
         }
         let mut cmd = Command::new(ffmpeg_bin);
-        cmd.args([
-            "-y",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-        ])
-        .arg(input)
-        .args(["-map", "0", "-c", "copy", "-map_metadata", "0"])
-        .arg(output)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+        cmd.args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(input)
+            .args(["-map", "0", "-c", "copy", "-map_metadata", "0"])
+            .arg(output)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
 
         run_ffmpeg_command(cmd, 600).await
     }

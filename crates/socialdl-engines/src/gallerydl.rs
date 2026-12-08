@@ -12,8 +12,8 @@ use serde_json::Value;
 use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    CookiePolicy, DirectMediaUrl, EngineKind, GalleryItem, ImageFormat, MediaInspection,
-    MediaKind, TaskProgress, TaskState,
+    CookiePolicy, DirectMediaUrl, EngineKind, GalleryItem, ImageFormat, MediaInspection, MediaKind,
+    TaskProgress, TaskState,
 };
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
@@ -157,13 +157,12 @@ impl DownloadEngine for GalleryDlEngine {
             });
         }
 
-        let root: Value = serde_json::from_slice(&output.stdout).map_err(|e| {
-            SocialDlError::EngineExecution {
+        let root: Value =
+            serde_json::from_slice(&output.stdout).map_err(|e| SocialDlError::EngineExecution {
                 tool: "gallery-dl".into(),
                 reason: format!("Failed parsing gallery-dl JSON: {e}"),
                 retryable: false,
-            }
-        })?;
+            })?;
 
         Ok(parse_gallerydl_json(url, &root))
     }

@@ -106,7 +106,12 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["instagram.com", "instagr.am"],
         authorized_subdomains: &["www", "m"],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::YtDlp,
         fallback_engines: &[EngineKind::GalleryDl],
         auth_requirement: AuthRequirement::OftenRequired,
@@ -178,7 +183,12 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["tiktok.com"],
         authorized_subdomains: &["www", "m", "vm", "vt"],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::YtDlp,
         fallback_engines: &[EngineKind::GalleryDl],
         auth_requirement: AuthRequirement::OptionalForHigherQualityOrPrivate,
@@ -226,9 +236,16 @@ static PLATFORMS: &[PlatformDefinition] = &[
         id: "pinterest",
         name: "Pinterest",
         authorized_domains: &["pinterest.com", "pin.it"],
-        authorized_subdomains: &["www", "br", "pt", "es", "fr", "de", "it", "jp", "uk", "ca", "au"],
+        authorized_subdomains: &[
+            "www", "br", "pt", "es", "fr", "de", "it", "jp", "uk", "ca", "au",
+        ],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Image, MediaKind::Gif, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Image,
+            MediaKind::Gif,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::GalleryDl,
         fallback_engines: &[EngineKind::YtDlp],
         auth_requirement: AuthRequirement::OptionalForHigherQualityOrPrivate,
@@ -250,7 +267,12 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["threads.net", "threads.com"],
         authorized_subdomains: &["www"],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::YtDlp,
         fallback_engines: &[EngineKind::GalleryDl],
         auth_requirement: AuthRequirement::OptionalForHigherQualityOrPrivate,
@@ -272,7 +294,12 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["bsky.app"],
         authorized_subdomains: &["www"],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::YtDlp,
         fallback_engines: &[EngineKind::GalleryDl],
         auth_requirement: AuthRequirement::None,
@@ -294,7 +321,13 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["tumblr.com"],
         authorized_subdomains: &["www"],
         allow_artist_subdomains: true,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gif, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gif,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::GalleryDl,
         fallback_engines: &[EngineKind::YtDlp],
         auth_requirement: AuthRequirement::OptionalForHigherQualityOrPrivate,
@@ -382,7 +415,12 @@ static PLATFORMS: &[PlatformDefinition] = &[
         authorized_domains: &["vk.com", "vkvideo.ru"],
         authorized_subdomains: &["www", "m"],
         allow_artist_subdomains: false,
-        media_types: &[MediaKind::Video, MediaKind::Audio, MediaKind::Image, MediaKind::Gallery],
+        media_types: &[
+            MediaKind::Video,
+            MediaKind::Audio,
+            MediaKind::Image,
+            MediaKind::Gallery,
+        ],
         preferred_engine: EngineKind::YtDlp,
         fallback_engines: &[EngineKind::GalleryDl],
         auth_requirement: AuthRequirement::OptionalForHigherQualityOrPrivate,
@@ -651,9 +689,7 @@ fn host_matches_platform(host: &str, platform: &PlatformDefinition) -> bool {
             }
             if platform.allow_artist_subdomains
                 && !sub.contains('.')
-                && sub
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                && sub.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             {
                 return true;
             }

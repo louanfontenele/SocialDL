@@ -339,12 +339,11 @@ impl AppDirectories {
     }
 
     pub fn default_download_dir(&self) -> PathBuf {
-        if self.portable {
-            if let Ok(exe) = std::env::current_exe()
-                && let Some(dir) = exe.parent()
-            {
-                return dir.join("Downloads");
-            }
+        if self.portable
+            && let Ok(exe) = std::env::current_exe()
+            && let Some(dir) = exe.parent()
+        {
+            return dir.join("Downloads");
         }
         if let Some(user_dirs) = UserDirs::new()
             && let Some(dl) = user_dirs.download_dir()
@@ -383,10 +382,12 @@ impl AppConfig {
             return Ok(cfg);
         }
 
-        let content = std::fs::read_to_string(&path)
-            .map_err(|e| SocialDlError::Config(format!("Failed reading {}: {e}", path.display())))?;
-        let mut cfg: Self = toml::from_str(&content)
-            .map_err(|e| SocialDlError::Config(format!("Invalid TOML in {}: {e}", path.display())))?;
+        let content = std::fs::read_to_string(&path).map_err(|e| {
+            SocialDlError::Config(format!("Failed reading {}: {e}", path.display()))
+        })?;
+        let mut cfg: Self = toml::from_str(&content).map_err(|e| {
+            SocialDlError::Config(format!("Invalid TOML in {}: {e}", path.display()))
+        })?;
         cfg.validate()?;
         Ok(cfg)
     }

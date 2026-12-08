@@ -121,7 +121,12 @@ async fn verify_remote_target_ssrf(url: &Url) -> Result<(), SocialDlError> {
 }
 
 fn infer_media_ext_from_content_type(ct: &str) -> Option<&'static str> {
-    let mime = ct.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let mime = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     match mime.as_str() {
         "image/jpeg" => Some("jpg"),
         "image/png" => Some("png"),
@@ -288,7 +293,7 @@ impl DownloadEngine for DirectHttpEngine {
                                 TaskState::Downloading,
                                 TaskProgress {
                                     percent: (pct * 10.0).round() / 10.0,
-                                    speed_bps: if elapsed > 0 { Some(downloaded / elapsed) } else { None },
+                                    speed_bps: downloaded.checked_div(elapsed),
                                     downloaded_bytes: downloaded,
                                     total_bytes: total,
                                     eta_seconds: None,

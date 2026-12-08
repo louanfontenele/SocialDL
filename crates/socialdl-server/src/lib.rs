@@ -94,8 +94,7 @@ pub async fn run_bridge_server(
 
     ensure_loopback_bind(&sock_addr)?;
 
-    let _instance_guard =
-        SingleInstanceGuard::acquire(&dirs, host_ip, config.network.port).await?;
+    let _instance_guard = SingleInstanceGuard::acquire(&dirs, host_ip, config.network.port).await?;
 
     let listener = TcpListener::bind(sock_addr).await.map_err(|e| {
         SocialDlError::Config(format!(
@@ -137,7 +136,11 @@ pub async fn run_bridge_server(
         println!("  Listen Address : http://{bound_addr}");
         println!(
             "  Mode           : {}",
-            if dirs.portable { "Portable" } else { "Standard User" }
+            if dirs.portable {
+                "Portable"
+            } else {
+                "Standard User"
+            }
         );
         println!("  Downloads Dir  : {}", config.paths.download_dir.display());
         println!("  Paired Clients : {active_clients}");
@@ -232,17 +235,10 @@ mod tests {
         let storage = Arc::new(Storage::open_in_memory().unwrap());
         let deps = Arc::new(DependencyManager::new(dirs.clone()).unwrap());
         let mock_engine = Arc::new(MockEngine::new(15, false));
-        let router = Arc::new(EngineRouter::with_test_engine(Arc::clone(&deps), mock_engine).unwrap());
+        let router =
+            Arc::new(EngineRouter::with_test_engine(Arc::clone(&deps), mock_engine).unwrap());
 
-        let (state, _rx) = AppState::new(
-            dirs,
-            cfg,
-            storage,
-            deps,
-            router,
-            addr.port(),
-        )
-        .unwrap();
+        let (state, _rx) = AppState::new(dirs, cfg, storage, deps, router, addr.port()).unwrap();
 
         let app = build_router(Arc::clone(&state));
         tokio::spawn(async move {
@@ -259,7 +255,11 @@ mod tests {
         let base = format!("http://{addr}");
 
         // 1. Health endpoint works with valid loopback Host
-        let health = client.get(format!("{base}/api/v1/health")).send().await.unwrap();
+        let health = client
+            .get(format!("{base}/api/v1/health"))
+            .send()
+            .await
+            .unwrap();
         assert_eq!(health.status(), 200);
 
         // 2. DNS Rebinding attack (forged Host header) MUST be blocked with 403

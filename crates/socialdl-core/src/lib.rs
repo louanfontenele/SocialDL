@@ -70,15 +70,27 @@ mod tests {
 
     #[test]
     fn test_ip_ssrf_classification() {
-        assert!(!is_global_unicast_ip(&"127.0.0.1".parse::<IpAddr>().unwrap()));
-        assert!(!is_global_unicast_ip(&"10.0.0.5".parse::<IpAddr>().unwrap()));
-        assert!(!is_global_unicast_ip(&"192.168.0.1".parse::<IpAddr>().unwrap()));
-        assert!(!is_global_unicast_ip(&"169.254.169.254".parse::<IpAddr>().unwrap()));
-        assert!(!is_global_unicast_ip(&"100.64.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_global_unicast_ip(
+            &"127.0.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_global_unicast_ip(
+            &"10.0.0.5".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_global_unicast_ip(
+            &"192.168.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_global_unicast_ip(
+            &"169.254.169.254".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_global_unicast_ip(
+            &"100.64.0.1".parse::<IpAddr>().unwrap()
+        ));
         assert!(!is_global_unicast_ip(&"::1".parse::<IpAddr>().unwrap()));
         assert!(!is_global_unicast_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
         assert!(is_global_unicast_ip(&"8.8.8.8".parse::<IpAddr>().unwrap()));
-        assert!(is_global_unicast_ip(&"100.1.1.1".parse::<IpAddr>().unwrap()));
+        assert!(is_global_unicast_ip(
+            &"100.1.1.1".parse::<IpAddr>().unwrap()
+        ));
     }
 
     #[test]
@@ -128,9 +140,7 @@ mod tests {
         assert!(safe.starts_with(tmp.path()));
 
         // Direct template traversal must fail outright
-        assert!(
-            resolve_safe_output_path(tmp.path(), "../outside", "{title}.mp4", &vars).is_err()
-        );
+        assert!(resolve_safe_output_path(tmp.path(), "../outside", "{title}.mp4", &vars).is_err());
         assert!(
             resolve_safe_output_path(tmp.path(), "{platform}", "../{title}.mp4", &vars).is_err()
         );

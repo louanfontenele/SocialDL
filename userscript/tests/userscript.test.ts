@@ -4,6 +4,7 @@ import { gmDelete, gmGet, gmSet } from "../src/core/gm";
 import { TRANSLATIONS } from "../src/i18n/translations";
 import { prepareShadowDomStyles } from "../src/core/shadowStyles";
 import {
+  detectHoveredMediaAtPoint,
   detectPlatformForHost,
   startContextualMediaDetector,
 } from "../src/platforms/detector";
@@ -81,5 +82,47 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     expect(injected[0].shadowRoot).not.toBeNull();
 
     stop();
+  });
+
+  it("detects hovered <video> elements even beneath transparent click-shield overlays", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1280, writable: true });
+    Object.defineProperty(window, "innerHeight", { value: 800, writable: true });
+    Object.defineProperty(window, "location", {
+      value: new URL("https://www.instagram.com/reels/ABC123xyz/"),
+      writable: true,
+    });
+
+    document.body.innerHTML = `
+      <article>
+        <a href="https://www.instagram.com/reel/ABC123xyz/">Permalink</a>
+        <div id="reel-wrap">
+          <video id="target-vid"></video>
+          <div id="transparent-shield"></div>
+        </div>
+      </article>
+    `;
+
+    const vid = document.getElementById("target-vid")!;
+    vid.getBoundingClientRect = () =>
+      ({
+        left: 200,
+        top: 100,
+        right: 600,
+        bottom: 700,
+        width: 400,
+        height: 600,
+        x: 200,
+        y: 100,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    const shield = document.getElementById("transparent-shield")!;
+    const hit = detectHoveredMediaAtPoint(350, 250, shield);
+    expect(hit).not.toBeNull();
+    expect(hit?.kind).toBe("video");
+    expect(hit?.postUrl).toBe("https://www.instagram.com/reel/ABC123xyz/");
+
+    // Coordinates outside the video bounding box must return null
+    expect(detectHoveredMediaAtPoint(50, 50, document.body)).toBeNull();
   });
 });

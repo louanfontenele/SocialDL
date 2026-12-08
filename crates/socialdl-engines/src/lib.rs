@@ -131,10 +131,12 @@ impl EngineRouter {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
-            name: "yt-dlp".into(),
-            hint: "Install yt-dlp from the Dependencies tab.".into(),
-        }))
+        Err(
+            last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
+                name: "yt-dlp".into(),
+                hint: "Install yt-dlp from the Dependencies tab.".into(),
+            }),
+        )
     }
 
     pub async fn download(
@@ -168,10 +170,12 @@ impl EngineRouter {
             }
         }
 
-        Err(last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
-            name: "yt-dlp".into(),
-            hint: "Install yt-dlp from the Dependencies tab.".into(),
-        }))
+        Err(
+            last_err.unwrap_or_else(|| SocialDlError::MissingDependency {
+                name: "yt-dlp".into(),
+                hint: "Install yt-dlp from the Dependencies tab.".into(),
+            }),
+        )
     }
 }
 

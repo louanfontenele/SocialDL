@@ -74,6 +74,19 @@ export interface TranslationDictionary {
   settingsRevokeToken: string;
   diagnosticsExport: string;
   shortcutHint: string;
+  overlayDownloadVideo: string;
+  overlayDownloadMedia: string;
+  overlayQueued: string;
+  overlayBestAuto: string;
+  overlayMp41080: string;
+  overlayMp4720: string;
+  overlayAudioOnly: string;
+  overlayInspectUrls: string;
+  overlaySwitchCorner: string;
+  settingsOverlayCorner: string;
+  cornerTopRight: string;
+  cornerTopLeft: string;
+  cornerDisabled: string;
 }
 
 export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
@@ -155,6 +168,19 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     settingsRevokeToken: "Unpair This Browser",
     diagnosticsExport: "Export Sanitized JSON Report",
     shortcutHint: "Alt+Shift+D toggles panel",
+    overlayDownloadVideo: "Download video",
+    overlayDownloadMedia: "Download media",
+    overlayQueued: "Added to queue",
+    overlayBestAuto: "Best quality (Auto)",
+    overlayMp41080: "1080p HD (MP4)",
+    overlayMp4720: "720p (MP4)",
+    overlayAudioOnly: "Audio only",
+    overlayInspectUrls: "Inspect streams & direct URLs",
+    overlaySwitchCorner: "Move button to opposite corner",
+    settingsOverlayCorner: "Video Corner Overlay Position",
+    cornerTopRight: "Top-Right Corner",
+    cornerTopLeft: "Top-Left Corner",
+    cornerDisabled: "Disabled",
   },
   "pt-BR": {
     appName: "SocialDL",
@@ -234,5 +260,18 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     settingsRevokeToken: "Desparear Este Navegador",
     diagnosticsExport: "Exportar Relatório Sanitizado JSON",
     shortcutHint: "Alt+Shift+D abre/fecha o painel",
+    overlayDownloadVideo: "Baixar vídeo",
+    overlayDownloadMedia: "Baixar mídia",
+    overlayQueued: "Na fila",
+    overlayBestAuto: "Melhor qualidade (Auto)",
+    overlayMp41080: "1080p HD (MP4)",
+    overlayMp4720: "720p (MP4)",
+    overlayAudioOnly: "Somente áudio",
+    overlayInspectUrls: "Inspecionar streams e URLs diretas",
+    overlaySwitchCorner: "Mover botão para o outro canto",
+    settingsOverlayCorner: "Posição do Botão Sobre Vídeos",
+    cornerTopRight: "Canto Superior Direito",
+    cornerTopLeft: "Canto Superior Esquerdo",
+    cornerDisabled: "Desativado",
   },
 };
