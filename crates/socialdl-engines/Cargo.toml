@@ -1,0 +1,28 @@
+[package]
+name = "socialdl-engines"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Dependency discovery, SHA-256 verified auto-installer/updater, and media download engines (yt-dlp, gallery-dl, FFmpeg, FFprobe)"
+
+[dependencies]
+socialdl-core = { path = "../socialdl-core" }
+tokio.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+thiserror.workspace = true
+sha2.workspace = true
+hex.workspace = true
+chrono.workspace = true
+url.workspace = true
+async-trait.workspace = true
+futures-util.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

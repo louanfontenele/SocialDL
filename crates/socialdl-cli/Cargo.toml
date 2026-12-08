@@ -1,0 +1,27 @@
+[package]
+name = "socialdl-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Native portable SocialDL bridge executable and administrative CLI"
+
+[[bin]]
+name = "socialdl"
+path = "src/main.rs"
+
+[dependencies]
+socialdl-core = { path = "../socialdl-core" }
+socialdl-engines = { path = "../socialdl-engines" }
+socialdl-server = { path = "../socialdl-server" }
+tokio.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+reqwest.workspace = true
+chrono.workspace = true
+uuid.workspace = true
