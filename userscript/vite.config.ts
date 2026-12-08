@@ -2,7 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { type Plugin, defineConfig } from "vite";
+import type { Plugin } from "vite";
+import { defineConfig } from "vitest/config";
 
 const USERSCRIPT_HEADER = `// ==UserScript==
 // @name         SocialDL - Universal Local Media Downloader
@@ -90,7 +91,7 @@ export default defineConfig({
   build: {
     outDir: "dist",
     emptyOutDir: true,
-    minify: "esbuild",
+    minify: true,
     cssCodeSplit: false,
     lib: {
       entry: "src/main.tsx",
