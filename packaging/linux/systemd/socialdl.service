@@ -1,0 +1,15 @@
+[Unit]
+Description=SocialDL Local Media Downloader Bridge
+Documentation=https://github.com/louanfontenele/SocialDL
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/socialdl serve --quiet
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

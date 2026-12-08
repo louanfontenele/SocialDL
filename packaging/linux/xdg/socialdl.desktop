@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=SocialDL Bridge
+Comment=Local privacy-first social media downloader bridge
+Exec=socialdl serve --quiet
+Terminal=false
+Categories=Network;AudioVideo;Utility;
+StartupNotify=false
+X-GNOME-Autostart-enabled=true

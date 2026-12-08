@@ -1,0 +1,195 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag name for dry-run artifact build"
+        required: false
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.artifact_name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            artifact_name: SocialDL-Windows-x64
+            archive_ext: zip
+            bin_name: socialdl.exe
+          - os: windows-latest
+            target: aarch64-pc-windows-msvc
+            artifact_name: SocialDL-Windows-arm64
+            archive_ext: zip
+            bin_name: socialdl.exe
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            artifact_name: SocialDL-Linux-x64-gnu
+            archive_ext: tar.gz
+            bin_name: socialdl
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-musl
+            artifact_name: SocialDL-Linux-x64-musl
+            archive_ext: tar.gz
+            bin_name: socialdl
+            use_cross_deps: musl-tools
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            artifact_name: SocialDL-Linux-arm64-gnu
+            archive_ext: tar.gz
+            bin_name: socialdl
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-musl
+            artifact_name: SocialDL-Linux-arm64-musl
+            archive_ext: tar.gz
+            bin_name: socialdl
+            use_cross_deps: musl-tools
+          - os: macos-13
+            target: x86_64-apple-darwin
+            artifact_name: SocialDL-macOS-x64
+            archive_ext: tar.gz
+            bin_name: socialdl
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            artifact_name: SocialDL-macOS-arm64
+            archive_ext: tar.gz
+            bin_name: socialdl
+
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux MUSL toolchain if required
+        if: matrix.use_cross_deps == 'musl-tools'
+        run: sudo apt-get update && sudo apt-get install -y musl-tools
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build release binary
+        run: cargo build --release --locked --target ${{ matrix.target }} -p socialdl-cli
+
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p dist-pkg
+          cp "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist-pkg/
+          cp README.md LICENSE SECURITY.md THIRD_PARTY_LICENSES.md dist-pkg/
+          tar -czf "${{ matrix.artifact_name }}.tar.gz" -C dist-pkg .
+
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-pkg | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.bin_name }}" dist-pkg/
+          Copy-Item packaging/windows/enable-portable-mode.ps1 dist-pkg/
+          Copy-Item README.md, LICENSE, SECURITY.md, THIRD_PARTY_LICENSES.md dist-pkg/
+          Compress-Archive -Path dist-pkg/* -DestinationPath "${{ matrix.artifact_name }}.zip" -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-${{ matrix.artifact_name }}
+          path: ${{ matrix.artifact_name }}.${{ matrix.archive_ext }}
+
+  build-macos-universal:
+    name: Build (SocialDL-macOS-universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-universal
+      - name: Build Intel & Apple Silicon binaries and merge via lipo
+        run: |
+          cargo build --release --locked --target x86_64-apple-darwin -p socialdl-cli
+          cargo build --release --locked --target aarch64-apple-darwin -p socialdl-cli
+          mkdir -p dist-pkg
+          lipo -create \
+            target/x86_64-apple-darwin/release/socialdl \
+            target/aarch64-apple-darwin/release/socialdl \
+            -output dist-pkg/socialdl
+          chmod +x dist-pkg/socialdl
+          cp README.md LICENSE SECURITY.md THIRD_PARTY_LICENSES.md dist-pkg/
+          (cd dist-pkg && zip -r ../SocialDL-macOS-universal.zip .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-SocialDL-macOS-universal
+          path: SocialDL-macOS-universal.zip
+
+  build-userscript:
+    name: Build Standalone Userscript
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "pnpm"
+          cache-dependency-path: userscript/pnpm-lock.yaml
+      - name: Install & Build SocialDL.user.js
+        working-directory: userscript
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm run typecheck
+          pnpm test
+          pnpm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pkg-userscript
+          path: userscript/dist/SocialDL.user.js
+
+  publish-release:
+    name: Generate Checksums & Publish GitHub Release
+    needs: [build-binaries, build-macos-universal, build-userscript]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-Input
+
+      - name: Consolidate artifacts & compute SHA256SUMS.txt
+        run: |
+          mkdir -p release-assets
+          find release-Input -type f \( -name "*.zip" -o -name "*.tar.gz" -o -name "SocialDL.user.js" \) -exec cp {} release-assets/ \;
+          cd release-assets
+          sha256sum * | sort -k 2 > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Upload consolidated release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: SocialDL-Release-Bundle
+          path: release-assets/*
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true
