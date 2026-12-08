@@ -136,6 +136,8 @@ fn spawn_detached_tray_process(exe_path: &Path) -> Result<(), SocialDlError> {
 fn register_installed_autostart(installed_exe: &Path) -> Result<(), SocialDlError> {
     #[cfg(target_os = "windows")]
     {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let cmd_val = format!("\"{}\" tray", installed_exe.display());
         let status = Command::new("reg")
             .args([
@@ -149,6 +151,7 @@ fn register_installed_autostart(installed_exe: &Path) -> Result<(), SocialDlErro
                 &cmd_val,
                 "/f",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()?;
@@ -226,8 +229,11 @@ fn write_linux_app_menu_desktop_file(installed_exe: &Path) -> Result<(), SocialD
 
 #[cfg(target_os = "windows")]
 fn ensure_windows_user_path_contains(bin_dir: &Path) -> Result<(), SocialDlError> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
     let output = Command::new("reg")
         .args(["query", r"HKCU\Environment", "/v", "Path"])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()?;
 
     let dir_str = bin_dir.to_string_lossy();
@@ -265,6 +271,7 @@ fn ensure_windows_user_path_contains(bin_dir: &Path) -> Result<(), SocialDlError
                 &updated,
                 "/f",
             ])
+            .creation_flags(CREATE_NO_WINDOW)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();

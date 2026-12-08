@@ -1,6 +1,6 @@
 {
   "name": "socialdl-userscript",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "type": "module",
   "description": "SocialDL Browser Userscript powered by HeroUI v3 and Shadow DOM",

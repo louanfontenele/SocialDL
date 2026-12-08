@@ -60,7 +60,7 @@ fn default_port() -> u16 {
     DEFAULT_PORT
 }
 fn default_rate_limit() -> u32 {
-    240
+    600
 }
 
 impl Default for NetworkConfig {

@@ -74,7 +74,7 @@ impl SlidingRateLimiter {
                 break;
             }
         }
-        if q.len() >= max_per_minute.max(30) as usize {
+        if q.len() >= max_per_minute.max(600) as usize {
             return Err(SocialDlError::RateLimited);
         }
         q.push_back(now);
@@ -185,12 +185,17 @@ pub async fn security_guard_middleware(
         ));
     }
 
-    // 4. Sliding window rate limit
-    let rpm = state.config.read().await.network.requests_per_minute;
-    if let Err(err) = state.rate_limiter.check_general(rpm).await {
-        let mut resp = error_to_response(err);
-        apply_cors_and_security_headers(resp.headers_mut(), approved_cors_origin);
-        return resp;
+    // 4. Sliding window rate limit (exempt lightweight read-only `/api/v1/health` and authenticated GET status polls)
+    let is_health = req.method() == Method::GET && req.uri().path() == "/api/v1/health";
+    let is_auth_get =
+        req.method() == Method::GET && extract_and_verify_bearer(&state, headers).is_ok();
+    if !is_health && !is_auth_get {
+        let rpm = state.config.read().await.network.requests_per_minute;
+        if let Err(err) = state.rate_limiter.check_general(rpm).await {
+            let mut resp = error_to_response(err);
+            apply_cors_and_security_headers(resp.headers_mut(), approved_cors_origin);
+            return resp;
+        }
     }
 
     let mut resp = next.run(req).await;

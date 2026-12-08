@@ -118,6 +118,8 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const cookiesFileInputRef = useRef<HTMLInputElement | null>(null);
   const sseConnectedRef = useRef(false);
+  const refreshInFlightRef = useRef(false);
+  const lastAutoProbeRef = useRef(0);
   const dockDragRef = useRef<{ startY: number; origTop: number } | null>(null);
 
   // Sync system dark mode listener
@@ -130,22 +132,23 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   }, []);
 
   const refreshBridgeData = useCallback(async () => {
-    const health = await client.checkHealth();
-    if (!health.online) {
-      setConnState("offline");
-      return;
-    }
-    if (!client.hasToken()) {
-      setConnState("online_unpaired");
-      return;
-    }
+    if (refreshInFlightRef.current) return;
+    refreshInFlightRef.current = true;
     try {
-      const [caps, dlList, histList, cfg, diag] = await Promise.all([
+      const health = await client.checkHealth();
+      if (!health.online) {
+        setConnState("offline");
+        return;
+      }
+      if (!client.hasToken()) {
+        setConnState("online_unpaired");
+        return;
+      }
+      const [caps, dlList, histList, cfg] = await Promise.all([
         client.getCapabilities(),
         client.listDownloads(),
         client.listHistory(),
         client.getSettings(),
-        client.getDiagnostics().catch(() => null),
       ]);
       setConnState("online_paired");
       setQueuePaused(caps.queue_paused);
@@ -154,10 +157,6 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       setTasks(dlList);
       setHistory(histList);
       setSettings(cfg);
-      if (diag) {
-        setDiagnostics(diag);
-        setAutostartEnabled(diag.autostart_enabled);
-      }
 
       if (!sseConnectedRef.current) {
         const ok = await client.connectSseStream((evt) => {
@@ -189,11 +188,19 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         sseConnectedRef.current = ok;
       }
     } catch (err) {
-      if (err instanceof BridgeApiError && err.status === 401) {
-        setConnState("online_unpaired");
+      if (err instanceof BridgeApiError) {
+        if (err.status === 401) {
+          setConnState("online_unpaired");
+        } else if (err.status === 429) {
+          setConnState("online_paired");
+        } else {
+          setConnState("offline");
+        }
       } else {
         setConnState("offline");
       }
+    } finally {
+      refreshInFlightRef.current = false;
     }
   }, [client]);
 
@@ -216,23 +223,24 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     return () => client.stopSse();
   }, [client, refreshBridgeData]);
 
-  // Auto-reconnect probe when Bridge is offline or unpaired, plus on window focus
+  // Auto-reconnect probe ONLY while Bridge is offline or unpaired (zero background focus traffic once paired)
   useEffect(() => {
-    const onFocus = () => {
-      void refreshBridgeData();
-    };
-    window.addEventListener("focus", onFocus);
-
     if (connState === "online_paired") {
-      return () => window.removeEventListener("focus", onFocus);
+      return;
     }
 
-    const timer = window.setInterval(() => {
+    const throttledProbe = () => {
+      const now = Date.now();
+      if (now - lastAutoProbeRef.current < 3000) return;
+      lastAutoProbeRef.current = now;
       void refreshBridgeData();
-    }, 5000);
+    };
+
+    window.addEventListener("focus", throttledProbe);
+    const timer = window.setInterval(throttledProbe, 6000);
 
     return () => {
-      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("focus", throttledProbe);
       window.clearInterval(timer);
     };
   }, [connState, refreshBridgeData]);
@@ -521,6 +529,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     try {
       const rep = await client.getDiagnostics();
       setDiagnostics(rep);
+      setAutostartEnabled(rep.autostart_enabled);
     } catch {
       // Ignored
     }
@@ -871,7 +880,9 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
               aria-selected={activeTab === id}
               onClick={() => {
                 setActiveTab(id);
-                if (id === "diagnostics") void handleLoadDiagnostics();
+                if (id === "diagnostics" || id === "settings") {
+                  void handleLoadDiagnostics();
+                }
               }}
               className={`cursor-pointer truncate rounded-lg px-1.5 py-1.5 font-medium transition-colors ${
                 activeTab === id

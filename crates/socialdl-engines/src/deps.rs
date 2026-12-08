@@ -968,14 +968,22 @@ fn extract_ending_with_from_zip(
 }
 
 async fn extract_tar_xz(archive_path: &Path, dest_dir: &Path) -> Result<(), SocialDlError> {
-    let status = Command::new("tar")
-        .arg("-xJf")
+    let mut cmd = Command::new("tar");
+    cmd.arg("-xJf")
         .arg(archive_path)
         .arg("-C")
         .arg(dest_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+
+    let status = cmd
         .status()
         .await
         .map_err(|e| SocialDlError::EngineExecution {

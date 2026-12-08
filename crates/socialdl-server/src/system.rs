@@ -5,6 +5,7 @@ use socialdl_core::error::SocialDlError;
 use socialdl_core::models::DependencyInfo;
 use socialdl_core::security::ensure_path_within_base;
 use std::path::Path;
+#[cfg(unix)]
 use std::process::Stdio;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -375,41 +376,8 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
 
     #[cfg(target_os = "windows")]
     {
-        let status = if enable {
-            let cmd_val = format!("\"{}\" tray", exe.display());
-            std::process::Command::new("reg")
-                .args([
-                    "add",
-                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                    "/v",
-                    "SocialDL",
-                    "/t",
-                    "REG_SZ",
-                    "/d",
-                    &cmd_val,
-                    "/f",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?
-        } else {
-            std::process::Command::new("reg")
-                .args([
-                    "delete",
-                    r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                    "/v",
-                    "SocialDL",
-                    "/f",
-                ])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?
-        };
-        if enable && !status.success() {
-            return Err(SocialDlError::Config(
-                "Failed registering Windows HKCU Run autostart entry".into(),
-            ));
-        }
+        let cmd_val = format!("\"{}\" tray", exe.display());
+        windows_registry_set_autostart(enable, &cmd_val)?;
     }
 
     #[cfg(target_os = "macos")]
@@ -478,18 +446,7 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
 pub fn is_autostart_enabled() -> bool {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("reg")
-            .args([
-                "query",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "SocialDL",
-            ])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
+        windows_registry_query_autostart()
     }
     #[cfg(target_os = "macos")]
     {
@@ -511,6 +468,139 @@ pub fn is_autostart_enabled() -> bool {
         xdg_config
             .map(|c| c.join("autostart/socialdl.desktop").exists())
             .unwrap_or(false)
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn windows_registry_set_autostart(enable: bool, cmd_val: &str) -> Result<(), SocialDlError> {
+    use std::ffi::c_void;
+
+    const HKEY_CURRENT_USER: *mut c_void = -2147483647isize as *mut c_void; // 0x80000001
+    const KEY_SET_VALUE: u32 = 0x0002;
+    const REG_SZ: u32 = 1;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            hKey: *mut c_void,
+            lpSubKey: *const u16,
+            ulOptions: u32,
+            samDesired: u32,
+            phkResult: *mut *mut c_void,
+        ) -> i32;
+        fn RegSetValueExW(
+            hKey: *mut c_void,
+            lpValueName: *const u16,
+            Reserved: u32,
+            dwType: u32,
+            lpData: *const u8,
+            cbData: u32,
+        ) -> i32;
+        fn RegDeleteValueW(hKey: *mut c_void, lpValueName: *const u16) -> i32;
+        fn RegCloseKey(hKey: *mut c_void) -> i32;
+    }
+
+    let subkey = to_wide_null(std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+    ));
+    let val_name = to_wide_null(std::ffi::OsStr::new("SocialDL"));
+
+    unsafe {
+        let mut hkey: *mut c_void = std::ptr::null_mut();
+        let rc = RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_SET_VALUE,
+            &mut hkey,
+        );
+        if rc != 0 {
+            return Err(SocialDlError::Config(format!(
+                "Failed opening HKCU Run registry key (code {rc})"
+            )));
+        }
+
+        let op_rc = if enable {
+            let wide_data = to_wide_null(std::ffi::OsStr::new(cmd_val));
+            let byte_len = (wide_data.len() * std::mem::size_of::<u16>()) as u32;
+            RegSetValueExW(
+                hkey,
+                val_name.as_ptr(),
+                0,
+                REG_SZ,
+                wide_data.as_ptr() as *const u8,
+                byte_len,
+            )
+        } else {
+            let _ = RegDeleteValueW(hkey, val_name.as_ptr());
+            0
+        };
+
+        let _ = RegCloseKey(hkey);
+        if enable && op_rc != 0 {
+            return Err(SocialDlError::Config(format!(
+                "Failed writing HKCU Run autostart entry (code {op_rc})"
+            )));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_registry_query_autostart() -> bool {
+    use std::ffi::c_void;
+
+    const HKEY_CURRENT_USER: *mut c_void = -2147483647isize as *mut c_void; // 0x80000001
+    const KEY_QUERY_VALUE: u32 = 0x0001;
+
+    #[link(name = "advapi32")]
+    unsafe extern "system" {
+        fn RegOpenKeyExW(
+            hKey: *mut c_void,
+            lpSubKey: *const u16,
+            ulOptions: u32,
+            samDesired: u32,
+            phkResult: *mut *mut c_void,
+        ) -> i32;
+        fn RegQueryValueExW(
+            hKey: *mut c_void,
+            lpValueName: *const u16,
+            lpReserved: *const u32,
+            lpType: *mut u32,
+            lpData: *mut u8,
+            lpcbData: *mut u32,
+        ) -> i32;
+        fn RegCloseKey(hKey: *mut c_void) -> i32;
+    }
+
+    let subkey = to_wide_null(std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows\CurrentVersion\Run",
+    ));
+    let val_name = to_wide_null(std::ffi::OsStr::new("SocialDL"));
+
+    unsafe {
+        let mut hkey: *mut c_void = std::ptr::null_mut();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            0,
+            KEY_QUERY_VALUE,
+            &mut hkey,
+        ) != 0
+        {
+            return false;
+        }
+        let mut data_len: u32 = 0;
+        let rc = RegQueryValueExW(
+            hkey,
+            val_name.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            &mut data_len,
+        );
+        let _ = RegCloseKey(hkey);
+        rc == 0 && data_len > 2
     }
 }
 

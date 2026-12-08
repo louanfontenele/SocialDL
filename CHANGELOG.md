@@ -4,6 +4,12 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.1] - 2026-12-08
+
+### Fixed
+- **Windows Terminal Popup Flash & Focus Refresh Loop**: Replaced `reg.exe` subprocess calls in `is_autostart_enabled()` and `set_autostart_enabled()` with native in-process Win32 `advapi32.dll` Registry APIs (`RegOpenKeyExW`, `RegQueryValueExW`, `RegSetValueExW`, `RegDeleteValueW`), enforced `CREATE_NO_WINDOW` across all remaining Windows subprocess helpers, and decoupled diagnostics & `window.focus` refresh listeners once paired.
+- **Authenticated Loopback Rate-Limiter False Positives (`ERR_RATE_LIMITED`)**: Exempted `/api/v1/health` and authenticated read-only `GET` status polls from consuming sliding-window rate-limit tokens and increased the general loopback rate limit to `600 req/min` while preserving strict `6 req/min` pairing brute-force protection.
+
 ## [0.3.0] - 2026-12-08
 
 ### Added
