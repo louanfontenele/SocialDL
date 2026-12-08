@@ -144,6 +144,8 @@ export function VideoCornerOverlay({
   const hideTimerRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
   const rafPendingRef = useRef(false);
+  const scrollRafRef = useRef(false);
+  const lastPointerRef = useRef<{ x: number; y: number } | null>(null);
   const activeElementRef = useRef<Element | null>(null);
   const dismissedElementsRef = useRef<WeakSet<Element>>(new WeakSet());
   const customDragOffsetRef = useRef<{ dx: number; dy: number } | null>(null);
@@ -353,6 +355,7 @@ export function VideoCornerOverlay({
       rafPendingRef.current = true;
 
       const { clientX, clientY, target: evtTarget } = e;
+      lastPointerRef.current = { x: clientX, y: clientY };
       window.requestAnimationFrame(() => {
         rafPendingRef.current = false;
         const found = detectHoveredMediaAtPoint(clientX, clientY, evtTarget);
@@ -386,32 +389,71 @@ export function VideoCornerOverlay({
         setMenuOpen(false);
         return;
       }
-      const el = activeElementRef.current;
-      if (!el || !el.isConnected) {
-        syncActivePlayingVideo();
-        return;
-      }
-      const rect = el.getBoundingClientRect();
-      if (rect.bottom < 48 || rect.top > window.innerHeight - 48) {
-        activeElementRef.current = null;
-        setTarget(null);
-        setPos(null);
-        setMenuOpen(false);
-        syncActivePlayingVideo();
-        return;
-      }
-      setTarget((prev) => (prev ? { ...prev, rect } : prev));
-      setPos(computeSmartPosition(el, rect, corner));
+      if (scrollRafRef.current) return;
+      scrollRafRef.current = true;
+      window.requestAnimationFrame(() => {
+        scrollRafRef.current = false;
+        if (hoveringOverlayRef.current || draggingRef.current) return;
+
+        // 1. Re-probe media directly under the stationary cursor first so scrolling from an Image post
+        //    to a Video post (or sliding a carousel from Image -> Video) switches immediately!
+        if (lastPointerRef.current) {
+          const underCursor = detectHoveredMediaAtPoint(
+            lastPointerRef.current.x,
+            lastPointerRef.current.y,
+            null,
+          );
+          if (underCursor && !dismissedElementsRef.current.has(underCursor.element)) {
+            lockTarget(underCursor, corner);
+            return;
+          }
+        }
+
+        // 2. If nothing is directly under the cursor, prefer an actively playing dominant viewport video
+        const playingVid = detectActiveViewportVideo();
+        if (playingVid && !dismissedElementsRef.current.has(playingVid.element)) {
+          lockTarget(playingVid, corner);
+          return;
+        }
+
+        // 3. Otherwise keep tracking current target while it remains comfortably inside the viewport
+        const el = activeElementRef.current;
+        if (!el || !el.isConnected) {
+          setTarget(null);
+          setPos(null);
+          setMenuOpen(false);
+          activeElementRef.current = null;
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.bottom < 80 || rect.top > window.innerHeight - 80) {
+          activeElementRef.current = null;
+          setTarget(null);
+          setPos(null);
+          setMenuOpen(false);
+          return;
+        }
+        setTarget((prev) => (prev ? { ...prev, rect } : prev));
+        setPos(computeSmartPosition(el, rect, corner));
+      });
+    };
+
+    // Re-check media shortly after clicks (handles Instagram / X / TikTok carousel Next/Prev slide buttons!)
+    const onPageClick = () => {
+      if (hoveringOverlayRef.current) return;
+      window.setTimeout(syncPositionOnScrollOrResize, 140);
     };
 
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
     window.addEventListener("pointerup", onPointerUp, { capture: true, passive: true });
+    window.addEventListener("click", onPageClick, { capture: true, passive: true });
     window.addEventListener("scroll", syncPositionOnScrollOrResize, {
       capture: true,
       passive: true,
     });
     window.addEventListener("resize", syncPositionOnScrollOrResize, { passive: true });
     document.addEventListener("play", syncActivePlayingVideo, true);
+    document.addEventListener("loadeddata", syncPositionOnScrollOrResize, true);
     document.addEventListener("loadedmetadata", syncPositionOnScrollOrResize, true);
     document.addEventListener("fullscreenchange", syncPositionOnScrollOrResize);
 
@@ -419,9 +461,11 @@ export function VideoCornerOverlay({
       window.clearTimeout(initTimer);
       window.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("pointerup", onPointerUp, true);
+      window.removeEventListener("click", onPageClick, true);
       window.removeEventListener("scroll", syncPositionOnScrollOrResize, true);
       window.removeEventListener("resize", syncPositionOnScrollOrResize);
       document.removeEventListener("play", syncActivePlayingVideo, true);
+      document.removeEventListener("loadeddata", syncPositionOnScrollOrResize, true);
       document.removeEventListener("loadedmetadata", syncPositionOnScrollOrResize, true);
       document.removeEventListener("fullscreenchange", syncPositionOnScrollOrResize);
       clearTimers();

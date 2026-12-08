@@ -226,4 +226,76 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
       "https://pbs.twimg.com/media/GaBcDeFgHiJkLmN?format=jpg&name=orig",
     );
   });
+
+  it("switches cleanly from an image post to a deeply-nested video post (20+ wrappers) in Instagram/X feeds", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1440, writable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, writable: true });
+    Object.defineProperty(window, "location", {
+      value: new URL("https://www.instagram.com/"),
+      writable: true,
+    });
+
+    // Build a 22-level deep wrapper around `<video>` inside an Instagram feed `<article>` (plus a poster `<img>`!)
+    let deepOpen = "";
+    let deepClose = "";
+    for (let i = 0; i < 22; i++) {
+      deepOpen += `<div class="nest-${i}">`;
+      deepClose += "</div>";
+    }
+
+    document.body.innerHTML = `
+      <main>
+        <article id="post-img">
+          <a href="https://www.instagram.com/p/IMGPOST111/">1h</a>
+          <img id="ig-img" src="https://scontent.cdninstagram.com/v/t51.2885-15/img1.jpg" />
+        </article>
+        <article id="post-vid">
+          <a href="https://www.instagram.com/reel/VIDPOST222/">2h</a>
+          ${deepOpen}
+            <img id="ig-vid-poster" src="https://scontent.cdninstagram.com/v/t51.2885-15/poster.jpg" />
+            <video id="ig-vid"></video>
+          ${deepClose}
+        </article>
+      </main>
+    `;
+
+    const imgRect = {
+      left: 300,
+      top: 50,
+      right: 750,
+      bottom: 400,
+      width: 450,
+      height: 350,
+      x: 300,
+      y: 50,
+      toJSON: () => ({}),
+    } as DOMRect;
+    const vidRect = {
+      left: 300,
+      top: 430,
+      right: 750,
+      bottom: 850,
+      width: 450,
+      height: 420,
+      x: 300,
+      y: 430,
+      toJSON: () => ({}),
+    } as DOMRect;
+
+    const igImg = document.getElementById("ig-img")!;
+    const igVid = document.getElementById("ig-vid")!;
+    const igPoster = document.getElementById("ig-vid-poster")!;
+    igImg.getBoundingClientRect = () => imgRect;
+    igVid.getBoundingClientRect = () => vidRect;
+    igPoster.getBoundingClientRect = () => vidRect;
+
+    const hit1 = detectHoveredMediaAtPoint(450, 200, igImg);
+    expect(hit1?.kind).toBe("image");
+    expect(hit1?.postUrl).toBe("https://www.instagram.com/p/IMGPOST111/");
+
+    const hit2 = detectHoveredMediaAtPoint(450, 600, igPoster);
+    expect(hit2).not.toBeNull();
+    expect(hit2?.kind).toBe("video");
+    expect(hit2?.postUrl).toBe("https://www.instagram.com/reel/VIDPOST222/");
+  });
 });

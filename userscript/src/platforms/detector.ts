@@ -175,23 +175,38 @@ export function resolveCurrentPageMediaUrl(): string | null {
   }
 }
 
+const SINGLE_POST_CARD_SELECTOR =
+  'article, [data-testid="tweet"], shreddit-post, [data-e2e="recommend-list-item-container"], [data-testid="post-container"]';
+
 /**
- * Walks up from an element through parent elements (piercing Shadow DOM hosts) while stopping
- * before multi-video feed wrappers (`role="feed"` or containers holding multiple distinct videos)
- * so adjacent feed items never steal each other's post URL.
+ * Walks up from an element through parent elements (piercing Shadow DOM hosts) up to 36 levels
+ * (React Native Web on X and Comet/Relay on Instagram/Facebook nest `<video>` 18-26 levels deep!),
+ * evaluating explicit single-post roots (`article`, `[data-testid="tweet"]`) before stopping so
+ * adjacent feed items never steal each other's post URL.
  */
 function walkNearestPostScope(
   startEl: Element,
   extractor: (scope: Element) => string | null,
 ): string | null {
   let node: Element | null = startEl;
-  for (let depth = 0; node && depth < 15; depth++) {
+  for (let depth = 0; node && depth < 36; depth++) {
     if (node === document.body || node === document.documentElement) break;
     if (depth > 0 && node.getAttribute("role") === "feed") break;
-    if (depth > 1 && hasMultipleDistinctVideos(node)) break;
+
+    const isPostRoot = node.matches?.(SINGLE_POST_CARD_SELECTOR) ?? false;
+
+    // Stop if this wrapper already spans multiple distinct post cards or TikTok xgwrappers
+    if (!isPostRoot && depth > 1 && spansMultipleFeedPosts(node)) {
+      break;
+    }
 
     const resolved = extractor(node);
     if (resolved) return resolved;
+
+    // Once we have evaluated an explicit single-post `<article>` / tweet root, do not climb into outer feed lists
+    if (isPostRoot) {
+      break;
+    }
 
     if (node.parentElement) {
       node = node.parentElement;
@@ -203,18 +218,29 @@ function walkNearestPostScope(
   return null;
 }
 
-function hasMultipleDistinctVideos(container: Element): boolean {
-  const vids = container.querySelectorAll("video");
-  if (vids.length <= 1) return false;
-  let visibleCount = 0;
-  for (const v of vids) {
-    const r = v.getBoundingClientRect();
-    if (r.width >= 100 && r.height >= 100) {
-      visibleCount++;
-      if (visibleCount > 1) return true;
+function spansMultipleFeedPosts(container: Element): boolean {
+  if (container.querySelectorAll('article, [data-testid="tweet"], shreddit-post').length > 1) {
+    return true;
+  }
+  if (container.querySelectorAll('[id^="xgwrapper-"]').length > 1) {
+    return true;
+  }
+  // For div-only feeds without `<article>` (e.g. Facebook Watch / TikTok), check if multiple videos
+  // sit outside a common post card
+  if (!container.closest(SINGLE_POST_CARD_SELECTOR)) {
+    const vids = container.querySelectorAll("video");
+    if (vids.length > 1) {
+      let visibleCount = 0;
+      for (const v of vids) {
+        const r = v.getBoundingClientRect();
+        if (r.width >= 100 && r.height >= 100) {
+          visibleCount++;
+          if (visibleCount > 1) return true;
+        }
+      }
     }
   }
-  return vids.length > 2;
+  return false;
 }
 
 function extractTikTokXgWrapperId(scope: Element): string | null {
@@ -785,12 +811,25 @@ function isAdVideoSource(video: HTMLVideoElement): boolean {
   }
 }
 
+function isInsideKnownVideoWrapper(video: HTMLVideoElement): boolean {
+  const wrapper = video.closest(
+    '[data-testid="videoPlayer"], [data-testid="videoComponent"], [id^="xgwrapper-"], [data-e2e="feed-video"], [data-e2e="browse-video"], #movie_player',
+  );
+  if (!wrapper) return false;
+  const ws = window.getComputedStyle(wrapper);
+  return ws.display !== "none" && ws.visibility !== "hidden";
+}
+
 function isEligibleVideoElement(video: HTMLVideoElement, rect: DOMRect): boolean {
   if (!isUsableMediaRect(rect, 150, 110)) return false;
   const style = window.getComputedStyle(video);
   if (style.display === "none" || style.visibility === "hidden") return false;
   const opacity = Number(style.opacity || "1");
-  if (opacity <= 0.05 && !isPaintedOverByCanvas(video, rect)) {
+  if (
+    opacity <= 0.05 &&
+    !isPaintedOverByCanvas(video, rect) &&
+    !isInsideKnownVideoWrapper(video)
+  ) {
     return false;
   }
   if (isAdVideoSource(video)) return false;
@@ -1033,8 +1072,47 @@ export function detectHoveredMediaAtPoint(
       if (candidateImg) {
         const imgRect = candidateImg.getBoundingClientRect();
         if (isDecorativeOrAvatarImage(candidateImg, imgRect)) continue;
-        // Skip if this image is merely a poster inside an active video player
-        if (candidateImg.closest('[data-testid="videoPlayer"], #movie_player')) continue;
+        // Skip if this image is a poster/cover thumbnail inside an active video wrapper
+        if (
+          candidateImg.closest(
+            '[data-testid="videoPlayer"], [data-testid="videoComponent"], [id^="xgwrapper-"], [data-e2e="feed-video"], #movie_player',
+          )
+        ) {
+          continue;
+        }
+
+        // Also check if a `<video>` inside the same post card overlaps >50% of this image (Instagram/TikTok/X video cover poster!)
+        const cardScope = candidateImg.closest(SINGLE_POST_CARD_SELECTOR);
+        if (cardScope) {
+          let overlappingVideo: HTMLVideoElement | null = null;
+          for (const v of cardScope.querySelectorAll("video")) {
+            const vr = v.getBoundingClientRect();
+            const ix = Math.max(0, Math.min(imgRect.right, vr.right) - Math.max(imgRect.left, vr.left));
+            const iy = Math.max(0, Math.min(imgRect.bottom, vr.bottom) - Math.max(imgRect.top, vr.top));
+            if (ix * iy > imgRect.width * imgRect.height * 0.5) {
+              overlappingVideo = v;
+              break;
+            }
+          }
+          if (overlappingVideo) {
+            const vr = overlappingVideo.getBoundingClientRect();
+            const { frameEl, frameRect } = resolveVisualPlayerFrame(overlappingVideo, vr);
+            const vidPostUrl =
+              resolvePostUrlFromMediaElement(overlappingVideo) ??
+              resolvePostUrlFromMediaElement(frameEl);
+            if (vidPostUrl) {
+              return {
+                element: frameEl,
+                videoElement: overlappingVideo,
+                kind: "video",
+                postUrl: vidPostUrl,
+                rect: frameRect,
+                qualityHint: getVideoQualityHint(overlappingVideo),
+              };
+            }
+            continue;
+          }
+        }
 
         const postUrl = resolvePostUrlFromMediaElement(candidateImg);
         if (postUrl) {
