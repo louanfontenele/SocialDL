@@ -392,7 +392,7 @@ function resolveYouTubeUrlFromScope(startEl: Element): string | null {
 }
 
 function resolveInstagramUrlFromScope(startEl: Element): string | null {
-  return walkNearestPostScope(startEl, (scope) => {
+  const extractFromNode = (scope: Element): string | null => {
     for (const a of scope.querySelectorAll<HTMLAnchorElement>(
       'a[href*="/p/"], a[href*="/reel/"], a[href*="/reels/"], a[href*="/tv/"]',
     )) {
@@ -408,11 +408,20 @@ function resolveInstagramUrlFromScope(startEl: Element): string | null {
       }
     }
     return null;
-  });
+  };
+
+  // Fast infinite-depth native C++ `.closest("article")` lookup for Instagram feed posts & reels
+  const article = startEl.closest("article");
+  if (article) {
+    const fromArticle = extractFromNode(article);
+    if (fromArticle) return fromArticle;
+  }
+
+  return walkNearestPostScope(startEl, extractFromNode);
 }
 
 function resolveTwitterUrlFromScope(startEl: Element): string | null {
-  return walkNearestPostScope(startEl, (scope) => {
+  const fromWalk = walkNearestPostScope(startEl, (scope) => {
     // Prefer the tweet's own timestamp anchor so quoted tweets do not collide
     for (const timeEl of scope.querySelectorAll("time")) {
       const parentAnchor = timeEl.closest("a");
@@ -431,6 +440,20 @@ function resolveTwitterUrlFromScope(startEl: Element): string | null {
     }
     return null;
   });
+  if (fromWalk) return fromWalk;
+
+  // Infinite-depth native `.closest` fallback for deeply nested X/Twitter HLS video players
+  const tweetArticle = startEl.closest('article[data-testid="tweet"]');
+  if (tweetArticle) {
+    for (const timeEl of tweetArticle.querySelectorAll("time")) {
+      const a = timeEl.closest("a");
+      const m = a?.href.match(
+        /https?:\/\/(?:[\w.]+\.)?(?:x|twitter)\.com\/([A-Za-z0-9_]+)\/status\/(\d+)/i,
+      );
+      if (m?.[1] && m[2]) return `https://x.com/${m[1]}/status/${m[2]}`;
+    }
+  }
+  return null;
 }
 
 function resolveFacebookUrlFromScope(startEl: Element): string | null {
@@ -571,6 +594,12 @@ export function startContextualMediaDetector(callbacks: {
 
     for (const container of matches) {
       if (processedElements.has(container)) continue;
+      // Ensure at most ONE inline contextual pill per post card (prevents duplicate pills across multiple `<section>` rows in an Instagram `<article>`)
+      const postCard = container.closest(SINGLE_POST_CARD_SELECTOR);
+      if (postCard && (processedElements.has(postCard) || postCard.querySelector("[data-socialdl-contextual='1']"))) {
+        processedElements.add(container);
+        continue;
+      }
       if (container.querySelector("[data-socialdl-contextual='1']")) {
         processedElements.add(container);
         continue;
@@ -580,6 +609,7 @@ export function startContextualMediaDetector(callbacks: {
       if (!postUrl) continue;
 
       processedElements.add(container);
+      if (postCard) processedElements.add(postCard);
 
       const host = document.createElement("span");
       host.setAttribute("data-socialdl-contextual", "1");
