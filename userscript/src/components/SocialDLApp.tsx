@@ -333,6 +333,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       targetUrl: string,
       prefs: DownloadPreferences,
       titleHint?: string,
+      fallbackMediaUrl?: string,
     ): Promise<boolean> => {
       if (!(await ensurePairedAndReady())) return false;
       setBannerError(null);
@@ -341,6 +342,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
           url: targetUrl,
           preferences: prefs,
           title_hint: titleHint,
+          fallback_media_url: fallbackMediaUrl,
         });
         setTasks((prev) => [created, ...prev.filter((x) => x.id !== created.id)]);
         setActiveTab("queue");
@@ -563,7 +565,9 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         }}
         connState={connState}
         onOpenPairing={() => setPairingOpen(true)}
-        onQuickDownload={(url, prefs) => handleSubmitDownload(url, prefs)}
+        onQuickDownload={(url, prefs, fallbackUrl) =>
+          handleSubmitDownload(url, prefs, undefined, fallbackUrl)
+        }
         onInspect={(url) => void handleOpenInspector(url)}
         t={t}
       />
@@ -921,7 +925,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                     </>
                   )}
                 </SdlButton>
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   <SdlButton
                     size="xs"
                     variant="tertiary"
@@ -930,6 +934,15 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                     }
                   >
                     {t.retryFailed}
+                  </SdlButton>
+                  <SdlButton
+                    size="xs"
+                    variant="danger-soft"
+                    onClick={() =>
+                      void client.clearFailed().then(() => refreshBridgeData())
+                    }
+                  >
+                    {t.clearFailed}
                   </SdlButton>
                   <SdlButton
                     size="xs"
@@ -1073,7 +1086,29 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                             {t.retry}
                           </SdlButton>
                         )}
-                        {!isTerminal && (
+                        {(isTerminal || task.state === "interrupted") && (
+                          <SdlButton
+                            size="xs"
+                            variant="ghost"
+                            title={t.removeItem}
+                            aria-label={t.removeItem}
+                            onClick={() =>
+                              void client
+                                .deleteDownload(task.id)
+                                .then(() =>
+                                  setTasks((prev) => prev.filter((x) => x.id !== task.id)),
+                                )
+                                .catch((err) => {
+                                  if (err instanceof BridgeApiError) {
+                                    setBannerError(err.explanation);
+                                  }
+                                })
+                            }
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </SdlButton>
+                        )}
+                        {!isTerminal && task.state !== "interrupted" && (
                           <SdlButton
                             size="xs"
                             variant="danger-soft"
@@ -1195,8 +1230,8 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
             ) : (
               <div className="flex flex-col gap-2">
                 {history.map((h) => (
-                  <SdlCard key={h.id} className="flex flex-col gap-1 p-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
+                  <SdlCard key={h.id} className="flex flex-col gap-1.5 p-2.5 text-xs">
+                    <div className="flex items-start justify-between gap-2">
                       <span className="truncate font-medium text-foreground">
                         {h.title}
                       </span>
@@ -1204,11 +1239,63 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                         {formatBytes(h.filesize_bytes)}
                       </span>
                     </div>
-                    <div className="flex items-center justify-between text-[11px] text-muted">
+                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted">
                       <span>
-                        {h.platform_id} · {h.mode} · {h.engine}
+                        {h.platform_id} · {h.mode} · {h.engine} ·{" "}
+                        {new Date(h.completed_at).toLocaleDateString()}
                       </span>
-                      <span>{new Date(h.completed_at).toLocaleDateString()}</span>
+                      <div className="flex items-center gap-1">
+                        {h.output_files.length > 0 && (
+                          <>
+                            <SdlButton
+                              size="xs"
+                              variant="ghost"
+                              onClick={() =>
+                                void client.openHistoryItem(h.id, false).catch((err) => {
+                                  if (err instanceof BridgeApiError) {
+                                    setBannerError(err.explanation);
+                                  }
+                                })
+                              }
+                            >
+                              {t.openFile}
+                            </SdlButton>
+                            <SdlButton
+                              size="xs"
+                              variant="ghost"
+                              onClick={() =>
+                                void client.openHistoryItem(h.id, true).catch((err) => {
+                                  if (err instanceof BridgeApiError) {
+                                    setBannerError(err.explanation);
+                                  }
+                                })
+                              }
+                            >
+                              {t.openFolder}
+                            </SdlButton>
+                          </>
+                        )}
+                        <SdlButton
+                          size="xs"
+                          variant="danger-soft"
+                          title={t.removeItem}
+                          aria-label={t.removeItem}
+                          onClick={() =>
+                            void client
+                              .deleteHistoryItem(h.id)
+                              .then(() =>
+                                setHistory((prev) => prev.filter((x) => x.id !== h.id)),
+                              )
+                              .catch((err) => {
+                                if (err instanceof BridgeApiError) {
+                                  setBannerError(err.explanation);
+                                }
+                              })
+                          }
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </SdlButton>
+                      </div>
                     </div>
                   </SdlCard>
                 ))}

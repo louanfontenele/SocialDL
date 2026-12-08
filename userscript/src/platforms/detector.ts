@@ -423,10 +423,13 @@ function resolveFacebookUrlFromScope(startEl: Element): string | null {
           return `https://fb.watch${u.pathname}`;
         }
         if (
-          /\/(?:reel|videos)\/\d+/.test(u.pathname) ||
-          /\/[^/]+\/videos\/(?:[^/]+\/)?\d+/.test(u.pathname)
+          /\/(?:reel|videos|photo)\/\d+/.test(u.pathname) ||
+          /\/[^/]+\/videos\/(?:[^/]+\/)?\d+/.test(u.pathname) ||
+          (u.pathname.startsWith("/photo") && u.searchParams.has("fbid"))
         ) {
-          return `https://www.facebook.com${u.pathname}`;
+          return u.searchParams.has("fbid")
+            ? `https://www.facebook.com/photo/?fbid=${u.searchParams.get("fbid")}`
+            : `https://www.facebook.com${u.pathname}`;
         }
         if (u.pathname.startsWith("/watch") && u.searchParams.get("v")) {
           return `https://www.facebook.com/watch/?v=${u.searchParams.get("v")}`;
@@ -649,7 +652,9 @@ export function startContextualMediaDetector(callbacks: {
 export interface HoveredMediaTarget {
   element: Element;
   videoElement?: HTMLVideoElement;
-  kind: "video" | "media";
+  kind: "video" | "image" | "media";
+  isGallery?: boolean;
+  directMediaUrl?: string;
   postUrl: string;
   rect: DOMRect;
   qualityHint?: string;
@@ -815,11 +820,125 @@ function resolveVisualPlayerFrame(video: HTMLVideoElement, videoRect: DOMRect): 
   );
   if (playerFrame) {
     const r = playerFrame.getBoundingClientRect();
+    // On YouTube Theater Mode, `#movie_player` spans full viewport width with wide black bars;
+    // anchor directly to the `<video>` rect when `#movie_player` is >15% wider than the video frame!
+    if (
+      playerFrame.id === "movie_player" &&
+      r.width > videoRect.width * 1.15 &&
+      isUsableMediaRect(videoRect, 150, 110)
+    ) {
+      return { frameEl: video, frameRect: videoRect };
+    }
     if (isUsableMediaRect(r, 150, 110)) {
       return { frameEl: playerFrame, frameRect: r };
     }
   }
   return { frameEl: video, frameRect: videoRect };
+}
+
+const VIDEO_ONLY_PLATFORM_IDS = new Set([
+  "youtube",
+  "twitch",
+  "vimeo",
+  "dailymotion",
+  "bilibili",
+  "soundcloud",
+  "bandcamp",
+]);
+
+/**
+ * Extracts the highest-resolution HTTPS CDN URL from a post `<img>` (`srcset` max descriptor or `src`)
+ * and upgrades platform resize parameters (e.g. X `name=orig`, Pinterest `/originals/`).
+ */
+export function extractBestImageAssetUrl(img: HTMLImageElement): string | undefined {
+  let bestUrl = "";
+  let bestScore = -1;
+
+  const srcset = img.getAttribute("srcset");
+  if (srcset) {
+    for (const part of srcset.split(",")) {
+      const tokens = part.trim().split(/\s+/);
+      const urlCandidate = tokens[0];
+      if (!urlCandidate) continue;
+      const desc = tokens[1] ?? "1x";
+      let score = 1;
+      if (desc.endsWith("w")) {
+        score = Number.parseFloat(desc.slice(0, -1)) || 1;
+      } else if (desc.endsWith("x")) {
+        score = (Number.parseFloat(desc.slice(0, -1)) || 1) * 1000;
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        bestUrl = urlCandidate;
+      }
+    }
+  }
+
+  if (!bestUrl) {
+    bestUrl = img.currentSrc || img.src || "";
+  }
+  if (!bestUrl.startsWith("https://")) return undefined;
+
+  try {
+    const parsed = new URL(bestUrl);
+    // Upgrade X / Twitter `pbs.twimg.com/media/...` to uncompressed original resolution (`name=orig`)
+    if (parsed.hostname === "pbs.twimg.com" && parsed.pathname.startsWith("/media/")) {
+      parsed.searchParams.set("name", "orig");
+      return parsed.toString();
+    }
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+function isDecorativeOrAvatarImage(img: HTMLImageElement, rect: DOMRect): boolean {
+  if (!isUsableMediaRect(rect, 180, 180)) return true;
+  if (img.closest("header, nav, [role='navigation'], [role='banner']")) return true;
+  // Filter circular user avatars
+  if (Math.abs(rect.width - rect.height) < 16 && rect.width < 260) {
+    const br = window.getComputedStyle(img).borderRadius;
+    if (br === "50%" || br === "9999px" || Number.parseFloat(br) >= rect.width * 0.4) {
+      return true;
+    }
+  }
+  const src = (img.currentSrc || img.src || "").toLowerCase();
+  if (
+    src.includes("profile_images/") ||
+    src.includes("avatar") ||
+    src.includes("emoji") ||
+    src.endsWith(".svg")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function detectMultiImageGalleryContext(img: Element): boolean {
+  const scope = img.closest(
+    'article, [data-testid="tweet"], shreddit-gallery, [data-e2e="browse-video"], [data-testid="post-container"]',
+  );
+  if (!scope) return false;
+  if (scope.tagName.toLowerCase() === "shreddit-gallery") return true;
+  if (scope.querySelectorAll('[data-testid="tweetPhoto"]').length > 1) return true;
+  // Count distinct large post images in the card
+  let largeImgs = 0;
+  for (const candidate of scope.querySelectorAll("img")) {
+    const r = candidate.getBoundingClientRect();
+    if (r.width >= 160 && r.height >= 160) {
+      largeImgs++;
+      if (largeImgs > 1) return true;
+    }
+  }
+  // Instagram / TikTok carousel next/prev buttons inside the post article
+  if (
+    scope.querySelector(
+      'button[aria-label*="Next"], button[aria-label*="Próximo"], button[aria-label*="Go to next"], [class*="swiper-pagination"]',
+    )
+  ) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -873,21 +992,63 @@ export function detectHoveredMediaAtPoint(
     }
   }
 
-  // Fallback: high-resolution post images / carousels when hovering directly over an article/tweet photo
-  if (eventTarget instanceof Element) {
-    const photoContainer = eventTarget.closest(
-      '[data-testid="tweetPhoto"], article img, shreddit-gallery, [data-testid="post-media-container"]',
-    );
-    if (photoContainer) {
-      const rect = photoContainer.getBoundingClientRect();
-      if (isUsableMediaRect(rect, 240, 200)) {
-        const postUrl = resolvePostUrlFromMediaElement(photoContainer);
+  // 2. High-resolution post images & photo carousels (Instagram, X/Twitter, Pinterest, Reddit, Facebook, TikTok Photo, Bluesky, Threads, Tumblr, Flickr)
+  const adapter = detectPlatformForHost(window.location.hostname);
+  if (adapter && !VIDEO_ONLY_PLATFORM_IDS.has(adapter.id)) {
+    const hitElements: Element[] =
+      typeof document.elementsFromPoint === "function"
+        ? document.elementsFromPoint(clientX, clientY)
+        : eventTarget instanceof Element
+          ? [eventTarget]
+          : [];
+
+    for (const hit of hitElements) {
+      if (hit.id === "socialdl-shadow-host") continue;
+
+      let candidateImg: HTMLImageElement | null = null;
+      if (hit instanceof HTMLImageElement) {
+        candidateImg = hit;
+      } else {
+        // Pierce transparent overlay divs (e.g. Instagram `_aagw`, Pinterest pin shield, X tweetPhoto)
+        const mediaWrap = hit.closest(
+          '[data-testid="tweetPhoto"], shreddit-gallery, [data-testid="post-media-container"], [data-test-id="pin-visual-wrapper"], article',
+        );
+        if (mediaWrap) {
+          for (const img of mediaWrap.querySelectorAll("img")) {
+            const r = img.getBoundingClientRect();
+            if (
+              clientX >= r.left - 6 &&
+              clientX <= r.right + 6 &&
+              clientY >= r.top - 32 &&
+              clientY <= r.bottom + 6 &&
+              !isDecorativeOrAvatarImage(img, r)
+            ) {
+              candidateImg = img;
+              break;
+            }
+          }
+        }
+      }
+
+      if (candidateImg) {
+        const imgRect = candidateImg.getBoundingClientRect();
+        if (isDecorativeOrAvatarImage(candidateImg, imgRect)) continue;
+        // Skip if this image is merely a poster inside an active video player
+        if (candidateImg.closest('[data-testid="videoPlayer"], #movie_player')) continue;
+
+        const postUrl = resolvePostUrlFromMediaElement(candidateImg);
         if (postUrl) {
+          const isGallery =
+            detectMultiImageGalleryContext(candidateImg) ||
+            postUrl.includes("/photo/") ||
+            postUrl.includes("/gallery/");
           return {
-            element: photoContainer,
-            kind: "media",
+            element: candidateImg,
+            kind: "image",
+            isGallery,
+            directMediaUrl: extractBestImageAssetUrl(candidateImg),
             postUrl,
-            rect,
+            rect: imgRect,
           };
         }
       }

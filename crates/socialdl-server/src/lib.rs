@@ -351,6 +351,7 @@ mod tests {
                 allow_duplicate: false,
                 title_hint: Some("Test Video".into()),
                 author_hint: None,
+                fallback_media_url: None,
             })
             .send()
             .await
@@ -391,6 +392,7 @@ mod tests {
                 allow_duplicate: false,
                 title_hint: None,
                 author_hint: None,
+                fallback_media_url: None,
             })
             .send()
             .await

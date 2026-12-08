@@ -6,6 +6,7 @@ import { prepareShadowDomStyles } from "../src/core/shadowStyles";
 import {
   detectHoveredMediaAtPoint,
   detectPlatformForHost,
+  extractBestImageAssetUrl,
   getVideoQualityHint,
   startContextualMediaDetector,
 } from "../src/platforms/detector";
@@ -35,12 +36,14 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     expect(formatDuration(3665)).toBe("1:01:05");
   });
 
-  it("extracts @property blocks and scopes :root to :host for Shadow DOM isolation", () => {
-    const css = `@property --tw-rotate-x { syntax: "*"; inherits: false; }\n:root { --background: white; }`;
+  it("extracts @property blocks, converts rem to 16px-anchored px, and scopes :root to :host", () => {
+    const css = `@property --tw-rotate-x { syntax: "*"; inherits: false; }\n:root { --background: white; font-size: 0.75rem; height: 2rem; }`;
     const { propertyRules, shadowCss } = prepareShadowDomStyles(css);
     expect(propertyRules).toContain("@property --tw-rotate-x");
     expect(shadowCss).not.toContain("@property");
-    expect(shadowCss).toContain(":host, :root { --background: white; }");
+    expect(shadowCss).toContain("font-size: 16px !important");
+    expect(shadowCss).toContain("font-size: 12px; height: 32px;");
+    expect(shadowCss).toContain(":host, :root { --background: white;");
   });
 
   it("keeps credentials isolated from host page localStorage and DOM", async () => {
@@ -178,5 +181,49 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     expect(hit).not.toBeNull();
     expect(hit?.postUrl).toBe("https://www.tiktok.com/@_/video/7481234567890123456");
     expect(hit?.qualityHint).toBe("1080p");
+  });
+
+  it("detects hovered post images and upgrades X/Twitter CDN URLs to name=orig", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1440, writable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, writable: true });
+    Object.defineProperty(window, "location", {
+      value: new URL("https://x.com/home"),
+      writable: true,
+    });
+
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <a href="https://x.com/artist_handle/status/987654321012345678"><time>1h</time></a>
+        <div data-testid="tweetPhoto">
+          <img id="tweet-img" src="https://pbs.twimg.com/media/GaBcDeFgHiJkLmN?format=jpg&name=large" />
+        </div>
+      </article>
+    `;
+
+    const img = document.getElementById("tweet-img") as HTMLImageElement;
+    const rect = {
+      left: 300,
+      top: 120,
+      right: 800,
+      bottom: 620,
+      width: 500,
+      height: 500,
+      x: 300,
+      y: 120,
+      toJSON: () => ({}),
+    } as DOMRect;
+    img.getBoundingClientRect = () => rect;
+
+    expect(extractBestImageAssetUrl(img)).toBe(
+      "https://pbs.twimg.com/media/GaBcDeFgHiJkLmN?format=jpg&name=orig",
+    );
+
+    const hit = detectHoveredMediaAtPoint(450, 300, img);
+    expect(hit).not.toBeNull();
+    expect(hit?.kind).toBe("image");
+    expect(hit?.postUrl).toBe("https://x.com/artist_handle/status/987654321012345678");
+    expect(hit?.directMediaUrl).toBe(
+      "https://pbs.twimg.com/media/GaBcDeFgHiJkLmN?format=jpg&name=orig",
+    );
   });
 });

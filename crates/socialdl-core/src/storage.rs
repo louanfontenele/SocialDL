@@ -480,6 +480,27 @@ impl Storage {
         Ok(deleted)
     }
 
+    pub fn clear_completed_only_tasks(&self) -> Result<usize, SocialDlError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
+        let deleted = conn.execute("DELETE FROM tasks WHERE state = 'completed'", [])?;
+        Ok(deleted)
+    }
+
+    pub fn clear_failed_tasks(&self) -> Result<usize, SocialDlError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
+        let deleted = conn.execute(
+            "DELETE FROM tasks WHERE state IN ('failed', 'cancelled', 'interrupted')",
+            [],
+        )?;
+        Ok(deleted)
+    }
+
     pub fn record_history(&self, entry: &HistoryRecord) -> Result<(), SocialDlError> {
         let files_json = serde_json::to_string(&entry.output_files)
             .map_err(|e| SocialDlError::Storage(format!("History serialize error: {e}")))?;
@@ -577,6 +598,20 @@ impl Storage {
             list.push(item?);
         }
         Ok(list)
+    }
+
+    pub fn delete_history_item(&self, id: &Uuid) -> Result<bool, SocialDlError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
+        let deleted = conn.execute("DELETE FROM history WHERE id = ?1", params![id.to_string()])?;
+        Ok(deleted > 0)
+    }
+
+    pub fn get_history_item(&self, id: &Uuid) -> Result<Option<HistoryRecord>, SocialDlError> {
+        let items = self.list_history(1000)?;
+        Ok(items.into_iter().find(|h| &h.id == id))
     }
 
     pub fn clear_history(&self, platform_filter: Option<&str>) -> Result<usize, SocialDlError> {

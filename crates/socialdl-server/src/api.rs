@@ -57,6 +57,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/downloads/clear-completed",
             post(post_clear_completed),
         )
+        .route("/api/v1/downloads/clear-failed", post(post_clear_failed))
         .route(
             "/api/v1/downloads/{id}",
             get(get_download_by_id).delete(delete_download_by_id),
@@ -72,6 +73,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/queue/resume", post(post_resume_queue))
         .route("/api/v1/events", get(get_sse_events))
         .route("/api/v1/history", get(get_history).delete(delete_history))
+        .route(
+            "/api/v1/history/{id}",
+            axum::routing::delete(delete_history_by_id),
+        )
+        .route("/api/v1/history/{id}/open", post(post_open_history_item))
         .route("/api/v1/settings", get(get_settings).patch(patch_settings))
         .route("/api/v1/settings/cookies", post(post_import_cookies_txt))
         .route("/api/v1/settings/export", get(get_export_settings))
@@ -476,8 +482,7 @@ async fn delete_download_by_id(
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
     }
-    let _ = state.queue.cancel_task(&id).await;
-    match state.storage.delete_task(&id) {
+    match state.queue.remove_task(&id).await {
         Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
         Err(e) => error_to_response(e),
     }
@@ -596,6 +601,16 @@ async fn post_clear_completed(State(state): State<Arc<AppState>>, headers: Heade
     }
 }
 
+async fn post_clear_failed(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if let Err(e) = extract_and_verify_bearer(&state, &headers) {
+        return error_to_response(e);
+    }
+    match state.queue.clear_failed().await {
+        Ok(count) => Json(serde_json::json!({ "cleared": count })).into_response(),
+        Err(e) => error_to_response(e),
+    }
+}
+
 async fn post_pause_queue(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if let Err(e) = extract_and_verify_bearer(&state, &headers) {
         return error_to_response(e);
@@ -674,6 +689,50 @@ async fn get_history(
             }
             Json(items).into_response()
         }
+        Err(e) => error_to_response(e),
+    }
+}
+
+async fn delete_history_by_id(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<Uuid>,
+) -> Response {
+    if let Err(e) = extract_and_verify_bearer(&state, &headers) {
+        return error_to_response(e);
+    }
+    match state.storage.delete_history_item(&id) {
+        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Err(e) => error_to_response(e),
+    }
+}
+
+async fn post_open_history_item(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(id): AxumPath<Uuid>,
+    Json(body): Json<OpenDownloadBody>,
+) -> Response {
+    if let Err(e) = extract_and_verify_bearer(&state, &headers) {
+        return error_to_response(e);
+    }
+    let rec = match state.storage.get_history_item(&id) {
+        Ok(Some(r)) => r,
+        Ok(None) => return error_to_response(SocialDlError::TaskNotFound(id.to_string())),
+        Err(e) => return error_to_response(e),
+    };
+    let Some(first_file) = rec.output_files.first() else {
+        return error_to_response(SocialDlError::Validation(
+            "History record has no recorded output file".into(),
+        ));
+    };
+    let base_dir = state.config.read().await.paths.download_dir.clone();
+    match open_path_in_os(
+        &base_dir,
+        std::path::Path::new(first_file),
+        body.reveal_in_folder,
+    ) {
+        Ok(()) => Json(serde_json::json!({ "opened": true })).into_response(),
         Err(e) => error_to_response(e),
     }
 }

@@ -234,6 +234,7 @@ export class LocalBridgeClient {
     priority?: number;
     allow_duplicate?: boolean;
     title_hint?: string;
+    fallback_media_url?: string;
   }): Promise<DownloadTask> {
     return this.request("POST", "/api/v1/downloads", payload);
   }
@@ -252,6 +253,10 @@ export class LocalBridgeClient {
 
   async listDownloads(): Promise<DownloadTask[]> {
     return this.request("GET", "/api/v1/downloads");
+  }
+
+  async deleteDownload(id: string): Promise<{ deleted: boolean }> {
+    return this.request("DELETE", `/api/v1/downloads/${id}`);
   }
 
   async cancelDownload(id: string): Promise<DownloadTask> {
@@ -280,6 +285,10 @@ export class LocalBridgeClient {
     await this.request("POST", "/api/v1/downloads/clear-completed", {});
   }
 
+  async clearFailed(): Promise<void> {
+    await this.request("POST", "/api/v1/downloads/clear-failed", {});
+  }
+
   async pauseQueue(): Promise<void> {
     await this.request("POST", "/api/v1/queue/pause", {});
   }
@@ -290,6 +299,16 @@ export class LocalBridgeClient {
 
   async listHistory(): Promise<HistoryRecord[]> {
     return this.request("GET", "/api/v1/history?limit=150");
+  }
+
+  async deleteHistoryItem(id: string): Promise<{ deleted: boolean }> {
+    return this.request("DELETE", `/api/v1/history/${id}`);
+  }
+
+  async openHistoryItem(id: string, revealInFolder: boolean): Promise<void> {
+    await this.request("POST", `/api/v1/history/${id}/open`, {
+      reveal_in_folder: revealInFolder,
+    });
   }
 
   async clearHistory(): Promise<void> {

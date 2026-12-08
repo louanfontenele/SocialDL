@@ -5,7 +5,9 @@ import {
   Download,
   Film,
   GripVertical,
+  Image as ImageIcon,
   KeyRound,
+  Layers,
   Loader2,
   Music,
   Search,
@@ -27,7 +29,11 @@ interface VideoCornerOverlayProps {
   onSetCorner: (next: OverlayCornerPref) => void;
   connState: "checking" | "online_paired" | "online_unpaired" | "offline";
   onOpenPairing: () => void;
-  onQuickDownload: (url: string, prefs: DownloadPreferences) => Promise<boolean>;
+  onQuickDownload: (
+    url: string,
+    prefs: DownloadPreferences,
+    fallbackMediaUrl?: string,
+  ) => Promise<boolean>;
   onInspect: (url: string) => void;
   t: TranslationDictionary;
 }
@@ -39,8 +45,8 @@ interface OverlayPosition {
   openUpward: boolean;
 }
 
-const DEFAULT_PILL_WIDTH = 196;
-const DEFAULT_PILL_HEIGHT = 34;
+const DEFAULT_PILL_WIDTH = 212;
+const DEFAULT_PILL_HEIGHT = 36;
 
 /**
  * Checks whether a candidate rectangle outside (just above) a video player is covered by
@@ -451,7 +457,7 @@ export function VideoCornerOverlay({
     }
     setSubmitting(true);
     try {
-      const ok = await onQuickDownload(target.postUrl, prefs);
+      const ok = await onQuickDownload(target.postUrl, prefs, target.directMediaUrl);
       if (ok) {
         setJustQueued(true);
         window.setTimeout(() => setJustQueued(false), 2200);
@@ -502,7 +508,7 @@ export function VideoCornerOverlay({
       }`}
     >
       {/* IDM / MisterDownloadManager-inspired Draggable Split Download Pill */}
-      <div className="flex h-[34px] items-center overflow-hidden rounded-xl border border-white/20 bg-zinc-950/92 text-zinc-50 shadow-[0_8px_24px_rgba(0,0,0,0.45),0_1px_2px_rgba(0,0,0,0.3)] backdrop-blur-md">
+      <div className="flex h-[36px] items-center overflow-hidden rounded-xl border border-white/22 bg-zinc-950/94 text-zinc-50 shadow-[0_8px_24px_rgba(0,0,0,0.45),0_1px_2px_rgba(0,0,0,0.3)] backdrop-blur-md">
         {/* 6-dot Drag Handle */}
         <div
           role="presentation"
@@ -531,11 +537,15 @@ export function VideoCornerOverlay({
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            void triggerDownload(
-              defaultDownloadPreferences(target.kind === "video" ? "auto" : "gallery"),
-            );
+            const defaultMode =
+              target.kind === "video"
+                ? "auto"
+                : target.isGallery
+                  ? "gallery"
+                  : "image";
+            void triggerDownload(defaultDownloadPreferences(defaultMode));
           }}
-          className="flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-xs font-semibold text-zinc-50 transition-colors hover:bg-blue-600 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
+          className="flex h-full cursor-pointer items-center gap-1.5 px-2.5 text-[12.5px] font-semibold text-zinc-50 transition-colors hover:bg-blue-600 hover:text-white focus-visible:outline-2 focus-visible:outline-blue-400"
         >
           {submitting ? (
             <>
@@ -555,12 +565,20 @@ export function VideoCornerOverlay({
           ) : (
             <>
               <span className="flex h-5 w-5 items-center justify-center rounded-md bg-blue-500/25 text-blue-300">
-                <Download className="h-3.5 w-3.5" />
+                {target.kind === "image" ? (
+                  <ImageIcon className="h-3.5 w-3.5" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
               </span>
               <span>
                 {target.kind === "video"
                   ? t.overlayDownloadVideo
-                  : t.overlayDownloadMedia}
+                  : target.kind === "image"
+                    ? target.isGallery
+                      ? t.overlayDownloadGallery
+                      : t.overlayDownloadImage
+                    : t.overlayDownloadMedia}
               </span>
               <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
                 {t.overlayBestBadge}
@@ -610,23 +628,99 @@ export function VideoCornerOverlay({
           role="menu"
           style={{
             position: "absolute",
-            ...(pos.openUpward ? { bottom: "40px" } : { top: "40px" }),
+            ...(pos.openUpward ? { bottom: "42px" } : { top: "42px" }),
             ...(pos.alignRight ? { right: 0 } : { left: 0 }),
           }}
-          className="z-[2147483645] flex w-56 flex-col gap-0.5 rounded-xl border border-white/16 bg-zinc-950/96 p-1.5 text-xs text-zinc-100 shadow-2xl backdrop-blur-md"
+          className="z-[2147483645] flex w-60 flex-col gap-0.5 rounded-xl border border-white/16 bg-zinc-950/96 p-1.5 text-xs text-zinc-100 shadow-2xl backdrop-blur-md"
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => void triggerDownload(defaultDownloadPreferences("auto"))}
-            className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-blue-500/15 px-2.5 py-1.5 text-left font-semibold text-blue-100 transition-colors hover:bg-blue-500/25"
-          >
-            <span className="flex items-center gap-2">
-              <Film className="h-3.5 w-3.5 text-blue-400" />
-              <span>{t.overlayBestAuto}</span>
-            </span>
-            <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
-          </button>
+          {target.kind === "image" ? (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  void triggerDownload(
+                    defaultDownloadPreferences(target.isGallery ? "gallery" : "image"),
+                  )
+                }
+                className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-blue-500/15 px-2.5 py-1.5 text-left font-semibold text-blue-100 transition-colors hover:bg-blue-500/25"
+              >
+                <span className="flex items-center gap-2">
+                  <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
+                  <span>{t.overlayOriginalImage}</span>
+                </span>
+                <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void triggerDownload(defaultDownloadPreferences("gallery"))}
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+              >
+                <Layers className="h-3.5 w-3.5 text-zinc-400" />
+                <span>{t.overlayAllGalleryImages}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  void triggerDownload({
+                    ...defaultDownloadPreferences("image"),
+                    image_format: "png",
+                  })
+                }
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-zinc-400" />
+                <span>{t.overlayImagePng}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  void triggerDownload({
+                    ...defaultDownloadPreferences("image"),
+                    image_format: "jpeg",
+                  })
+                }
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-zinc-400" />
+                <span>{t.overlayImageJpg}</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() =>
+                  void triggerDownload({
+                    ...defaultDownloadPreferences("image"),
+                    image_format: "webp",
+                  })
+                }
+                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+              >
+                <ImageIcon className="h-3.5 w-3.5 text-zinc-400" />
+                <span>{t.overlayImageWebp}</span>
+              </button>
+            </>
+          ) : (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => void triggerDownload(defaultDownloadPreferences("auto"))}
+              className="flex cursor-pointer items-center justify-between gap-2 rounded-lg bg-blue-500/15 px-2.5 py-1.5 text-left font-semibold text-blue-100 transition-colors hover:bg-blue-500/25"
+            >
+              <span className="flex items-center gap-2">
+                <Film className="h-3.5 w-3.5 text-blue-400" />
+                <span>{t.overlayBestAuto}</span>
+              </span>
+              <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+            </button>
+          )}
 
           {target.kind === "video" && (
             <>

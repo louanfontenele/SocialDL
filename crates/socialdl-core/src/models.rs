@@ -336,6 +336,8 @@ pub struct CreateDownloadRequest {
     pub allow_duplicate: bool,
     pub title_hint: Option<String>,
     pub author_hint: Option<String>,
+    #[serde(default)]
+    pub fallback_media_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -488,6 +490,8 @@ pub struct DownloadTask {
     pub output_files: Vec<String>,
     pub output_dir: Option<String>,
     pub resolved_direct_url: Option<String>,
+    #[serde(default)]
+    pub fallback_media_url: Option<String>,
     pub probe_summary: Option<ProbeSummary>,
     pub error: Option<crate::error::ErrorExplanation>,
     pub can_resume: bool,

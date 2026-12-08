@@ -4,6 +4,15 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-08
+
+### Added
+- **Hover Image & Photo Carousel Downloader**: Detects post images and multi-photo carousels on X/Twitter, Instagram, TikTok Photo Mode (`/photo/`), Pinterest, Reddit, Facebook, Bluesky, Threads, Tumblr, and Flickr (piercing transparent click-shields while filtering out avatars and navigation icons), upgrades CDN URLs to original resolution (`name=orig` / max `srcset`), offers 1-click `Original`, `Download entire gallery`, `PNG`, `JPG`, and `WebP` conversion, and adds a verified social CDN direct HTTPS fallback when unauthenticated extractors require login.
+- **Granular History & Failed Queue Cleanup**: Added single-item deletion (`DELETE /api/v1/history/{id}`) plus `Open` / `Folder` shortcuts on individual History records, single-item removal (`DELETE /api/v1/downloads/{id}`) on finished/failed Queue tasks, and a 1-click `Clear Failed` (`POST /api/v1/downloads/clear-failed`) button in the Queue header.
+
+### Fixed
+- **YouTube UI Scaling (`html { font-size: 10px }`) & Theater Mode Anchoring**: Converted all Shadow DOM `rem` units to `16px`-anchored `px` values with `:host { font-size: 16px !important }` so sites overriding root `<html>` `font-size` never shrink SocialDL's floating button, dock, modals, or drawer, and anchored YouTube Theater Mode overlays directly to the active `<video>` frame instead of wide black letterbox margins.
+
 ## [0.3.1] - 2026-12-08
 
 ### Fixed

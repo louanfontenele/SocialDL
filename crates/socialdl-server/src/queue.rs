@@ -190,6 +190,7 @@ impl QueueManager {
             output_files: Vec::new(),
             output_dir: None,
             resolved_direct_url: None,
+            fallback_media_url: req.fallback_media_url,
             probe_summary: None,
             error: None,
             can_resume: true,
@@ -266,6 +267,7 @@ impl QueueManager {
                     allow_duplicate: !bulk.skip_duplicates,
                     title_hint: None,
                     author_hint: None,
+                    fallback_media_url: None,
                 })
                 .await
             {
@@ -404,10 +406,32 @@ impl QueueManager {
         Ok(snapshot)
     }
 
+    pub async fn remove_task(&self, id: &Uuid) -> Result<bool, SocialDlError> {
+        let _ = self.cancel_task(id).await;
+        let removed_mem = self.tasks.write().await.remove(id).is_some();
+        let removed_db = self.storage.delete_task(id)?;
+        self.broadcast_queue_state().await;
+        Ok(removed_mem || removed_db)
+    }
+
     pub async fn clear_completed(&self) -> Result<usize, SocialDlError> {
-        let cleared = self.storage.clear_terminal_tasks()?;
+        let cleared = self.storage.clear_completed_only_tasks()?;
         let mut tasks = self.tasks.write().await;
-        tasks.retain(|_, t| !t.state.is_terminal());
+        tasks.retain(|_, t| t.state != TaskState::Completed);
+        drop(tasks);
+        self.broadcast_queue_state().await;
+        Ok(cleared)
+    }
+
+    pub async fn clear_failed(&self) -> Result<usize, SocialDlError> {
+        let cleared = self.storage.clear_failed_tasks()?;
+        let mut tasks = self.tasks.write().await;
+        tasks.retain(|_, t| {
+            !matches!(
+                t.state,
+                TaskState::Failed | TaskState::Cancelled | TaskState::Interrupted
+            )
+        });
         drop(tasks);
         self.broadcast_queue_state().await;
         Ok(cleared)
@@ -519,6 +543,9 @@ impl QueueManager {
             task_id: task_id.to_string(),
             url: validated,
             preferences: task_snapshot.preferences.clone(),
+            fallback_media_url: task_snapshot.fallback_media_url.clone(),
+            title_hint: task_snapshot.title.clone(),
+            author_hint: task_snapshot.author.clone(),
             staging_dir: staging_dir.clone(),
             final_base_dir: cfg.paths.download_dir.clone(),
             subdir_template,

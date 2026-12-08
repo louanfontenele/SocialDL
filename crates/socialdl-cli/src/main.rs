@@ -500,6 +500,9 @@ async fn run_async_cli(
                 task_id: uuid::Uuid::new_v4().to_string(),
                 url: validated,
                 preferences: prefs,
+                fallback_media_url: None,
+                title_hint: None,
+                author_hint: None,
                 staging_dir: dirs.temp_dir.join("cli-download"),
                 final_base_dir: config.paths.download_dir.clone(),
                 subdir_template: config
@@ -525,6 +528,7 @@ async fn run_async_cli(
                 allow_duplicate: true,
                 title_hint: None,
                 author_hint: None,
+                fallback_media_url: None,
             };
             let out = router.download(ctx, &config).await?;
             println!("Download finished ({}):", out.engine_used.as_str());

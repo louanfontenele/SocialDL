@@ -30,7 +30,9 @@ export interface TranslationDictionary {
   pauseQueue: string;
   resumeQueue: string;
   retryFailed: string;
+  clearFailed: string;
   clearCompleted: string;
+  removeItem: string;
   cancelAll: string;
   openFile: string;
   openFolder: string;
@@ -75,10 +77,17 @@ export interface TranslationDictionary {
   diagnosticsExport: string;
   shortcutHint: string;
   overlayDownloadVideo: string;
+  overlayDownloadImage: string;
+  overlayDownloadGallery: string;
   overlayDownloadMedia: string;
   overlayBestBadge: string;
   overlayQueued: string;
   overlayBestAuto: string;
+  overlayOriginalImage: string;
+  overlayAllGalleryImages: string;
+  overlayImagePng: string;
+  overlayImageJpg: string;
+  overlayImageWebp: string;
   overlayMp41080: string;
   overlayMp4720: string;
   overlayAudioOnly: string;
@@ -123,7 +132,9 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     pauseQueue: "Pause Queue",
     resumeQueue: "Resume Queue",
     retryFailed: "Retry Failed",
+    clearFailed: "Clear Failed",
     clearCompleted: "Clear Done",
+    removeItem: "Remove item",
     cancelAll: "Cancel All",
     openFile: "Open",
     openFolder: "Folder",
@@ -170,10 +181,17 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     diagnosticsExport: "Export Sanitized JSON Report",
     shortcutHint: "Alt+Shift+D toggles panel",
     overlayDownloadVideo: "Download video",
+    overlayDownloadImage: "Download image",
+    overlayDownloadGallery: "Download gallery",
     overlayDownloadMedia: "Download media",
     overlayBestBadge: "Best",
     overlayQueued: "Added to queue",
     overlayBestAuto: "Best quality (Max · No Watermark)",
+    overlayOriginalImage: "Original resolution (Best)",
+    overlayAllGalleryImages: "Download entire gallery",
+    overlayImagePng: "Convert to PNG",
+    overlayImageJpg: "Convert to JPG",
+    overlayImageWebp: "Convert to WebP",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
     overlayAudioOnly: "Audio only",
@@ -216,7 +234,9 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     pauseQueue: "Pausar Fila",
     resumeQueue: "Retomar Fila",
     retryFailed: "Repetir Falhas",
+    clearFailed: "Limpar Falhas",
     clearCompleted: "Limpar Concluídos",
+    removeItem: "Remover item",
     cancelAll: "Cancelar Tudo",
     openFile: "Abrir",
     openFolder: "Pasta",
@@ -263,10 +283,17 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     diagnosticsExport: "Exportar Relatório Sanitizado JSON",
     shortcutHint: "Alt+Shift+D abre/fecha o painel",
     overlayDownloadVideo: "Baixar vídeo",
+    overlayDownloadImage: "Baixar imagem",
+    overlayDownloadGallery: "Baixar galeria",
     overlayDownloadMedia: "Baixar mídia",
     overlayBestBadge: "Melhor",
     overlayQueued: "Na fila",
     overlayBestAuto: "Melhor qualidade (Máx · Sem Marca)",
+    overlayOriginalImage: "Resolução original (Melhor)",
+    overlayAllGalleryImages: "Baixar galeria inteira",
+    overlayImagePng: "Converter para PNG",
+    overlayImageJpg: "Converter para JPG",
+    overlayImageWebp: "Converter para WebP",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
     overlayAudioOnly: "Somente áudio",

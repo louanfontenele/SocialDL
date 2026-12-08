@@ -32,7 +32,7 @@ impl EngineRouter {
         Ok(Self {
             ytdlp: YtDlpEngine::new(Arc::clone(&deps)),
             gallerydl: GalleryDlEngine::new(Arc::clone(&deps)),
-            direct: DirectHttpEngine::new()?,
+            direct: DirectHttpEngine::new(Arc::clone(&deps))?,
             deps,
             mock_override: None,
         })
@@ -187,6 +187,24 @@ impl EngineRouter {
                     }
                 }
                 Err(e) => last_err = Some(e),
+            }
+        }
+
+        // Verified social CDN fallback for hovered high-res images when extractor requires cookies or lacks gallery support
+        if matches!(
+            ctx.preferences.mode,
+            DownloadMode::Image | DownloadMode::Gallery
+        ) && let Some(ref cdn_raw) = ctx.fallback_media_url
+            && let Ok(cdn_url) =
+                socialdl_core::platforms::PlatformRegistry::validate_social_cdn_asset_url(
+                    cdn_raw,
+                    ctx.url.platform,
+                )
+        {
+            let mut cdn_ctx = ctx.clone();
+            cdn_ctx.url = cdn_url;
+            if let Ok(out) = self.direct.download(cdn_ctx, config).await {
+                return Ok(out);
             }
         }
 

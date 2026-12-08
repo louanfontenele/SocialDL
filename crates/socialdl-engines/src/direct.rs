@@ -1,3 +1,5 @@
+use crate::deps::DependencyManager;
+use crate::ffmpeg::FfmpegEngine;
 use crate::traits::{DownloadEngine, EngineDownloadContext, EngineDownloadResult};
 use async_trait::async_trait;
 use chrono::Utc;
@@ -7,12 +9,13 @@ use reqwest::redirect::Policy;
 use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    DirectMediaUrl, EngineKind, MediaInspection, MediaKind, TaskProgress, TaskState,
+    DirectMediaUrl, EngineKind, ImageFormat, MediaInspection, MediaKind, TaskProgress, TaskState,
 };
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::{is_global_unicast_ip, resolve_safe_output_path};
 use std::collections::HashMap;
 use std::io::Write;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
 use url::Url;
@@ -23,10 +26,11 @@ const MAX_DIRECT_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB cap
 /// registered social platform URLs, with manual redirect validation and SSRF IP checks.
 pub struct DirectHttpEngine {
     http: Client,
+    deps: Arc<DependencyManager>,
 }
 
 impl DirectHttpEngine {
-    pub fn new() -> Result<Self, SocialDlError> {
+    pub fn new(deps: Arc<DependencyManager>) -> Result<Self, SocialDlError> {
         let http = Client::builder()
             .user_agent(format!("SocialDL/{}", env!("CARGO_PKG_VERSION")))
             .redirect(Policy::none())
@@ -35,7 +39,7 @@ impl DirectHttpEngine {
             .build()
             .map_err(|e| SocialDlError::Config(format!("DirectHttpEngine init error: {e}")))?;
 
-        Ok(Self { http })
+        Ok(Self { http, deps })
     }
 
     async fn get_following_safe_redirects(
@@ -224,7 +228,7 @@ impl DownloadEngine for DirectHttpEngine {
     async fn download(
         &self,
         ctx: EngineDownloadContext,
-        _config: &AppConfig,
+        config: &AppConfig,
     ) -> Result<EngineDownloadResult, SocialDlError> {
         let resp = self
             .get_following_safe_redirects(&ctx.url.normalized)
@@ -321,34 +325,88 @@ impl DownloadEngine for DirectHttpEngine {
         file.sync_all()?;
         drop(file);
 
+        let is_image = ct.starts_with("image/");
+        let (working_file, final_ext) = if is_image
+            && ctx.preferences.image_format != ImageFormat::Original
+            && let Some(target_ext) = ctx.preferences.image_format.as_ext()
+            && !ext.eq_ignore_ascii_case(target_ext)
+            && let Ok(ff) = self.deps.resolve_binary_path("ffmpeg", config).await
+        {
+            (ctx.on_progress)(
+                TaskState::Converting,
+                TaskProgress {
+                    percent: 94.0,
+                    elapsed_seconds: started_at.elapsed().as_secs(),
+                    stage_label: format!("Converting image to {}", target_ext.to_ascii_uppercase()),
+                    ..TaskProgress::default()
+                },
+            );
+            let converted = staged_file.with_extension(target_ext);
+            FfmpegEngine::convert_image(
+                &ff,
+                &staged_file,
+                &converted,
+                ctx.preferences.image_format,
+                ctx.preferences.preserve_metadata,
+            )
+            .await?;
+            (converted, target_ext.to_string())
+        } else {
+            (staged_file, ext.to_string())
+        };
+
+        let clean_title = ctx
+            .title_hint
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| {
+                if is_image {
+                    format!("{} Image", ctx.url.platform.name)
+                } else {
+                    format!("{} Media", ctx.url.platform.name)
+                }
+            });
+        let clean_author = ctx
+            .author_hint
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| "posts".to_string());
+
         let mut vars = HashMap::new();
         vars.insert("platform", ctx.url.platform.name.to_string());
-        vars.insert("author", "direct".to_string());
-        vars.insert("title", format!("{} Asset", ctx.url.platform.name));
+        vars.insert("author", clean_author);
+        vars.insert("title", clean_title.clone());
         vars.insert("id", ctx.task_id.chars().take(8).collect());
         vars.insert("date", Utc::now().format("%Y-%m-%d").to_string());
         vars.insert("resolution", "orig".to_string());
-        vars.insert("ext", ext.to_string());
-        vars.insert("media_type", "Media".to_string());
+        vars.insert("ext", final_ext.clone());
+        vars.insert(
+            "media_type",
+            if is_image {
+                "Images".to_string()
+            } else {
+                "Media".to_string()
+            },
+        );
         vars.insert("index", "1".to_string());
 
         let dest = resolve_safe_output_path(
             &ctx.final_base_dir,
             &ctx.subdir_template,
-            &format!("{}.{}", ctx.filename_template, ext),
+            &format!("{}.{}", ctx.filename_template, final_ext),
             &vars,
         )?;
 
         if let Some(parent) = dest.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        crate::ytdlp::move_or_copy_file(&staged_file, &dest)?;
+        crate::ytdlp::move_or_copy_file(&working_file, &dest)?;
         let _ = std::fs::remove_dir_all(&ctx.staging_dir);
 
         Ok(EngineDownloadResult {
             engine_used: EngineKind::DirectHttp,
-            title: Some(format!("{} Asset", ctx.url.platform.name)),
-            author: None,
+            title: Some(clean_title),
+            author: ctx.author_hint,
             thumbnail_url: None,
             resolved_direct_url: Some(ctx.url.canonical),
             output_files: vec![dest],

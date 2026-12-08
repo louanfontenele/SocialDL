@@ -651,6 +651,93 @@ impl PlatformRegistry {
         })
     }
 
+    /// Validates an HTTPS media CDN asset URL (e.g. a high-resolution image `src` extracted from
+    /// an authorized social post card) against an explicit allowlist of official social CDN domains.
+    pub fn validate_social_cdn_asset_url(
+        raw: &str,
+        platform: &'static PlatformDefinition,
+    ) -> Result<ValidatedMediaUrl, SocialDlError> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.len() > 4096 {
+            return Err(SocialDlError::UnauthorizedUrl(
+                "Invalid CDN asset URL length".into(),
+            ));
+        }
+
+        let parsed = Url::parse(trimmed)
+            .map_err(|e| SocialDlError::UnauthorizedUrl(format!("Malformed CDN URL: {e}")))?;
+
+        if parsed.scheme() != "https" {
+            return Err(SocialDlError::UnauthorizedUrl(
+                "Social CDN asset URL must use HTTPS".into(),
+            ));
+        }
+        if !parsed.username().is_empty() || parsed.password().is_some() {
+            return Err(SocialDlError::UnauthorizedUrl(
+                "Embedded credentials in CDN URLs are forbidden".into(),
+            ));
+        }
+        if let Some(port) = parsed.port()
+            && port != 443
+        {
+            return Err(SocialDlError::UnauthorizedUrl(
+                "Non-standard port in CDN URL is forbidden".into(),
+            ));
+        }
+
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| SocialDlError::UnauthorizedUrl("Missing CDN hostname".into()))?
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+
+        if host.parse::<IpAddr>().is_ok()
+            || matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
+        {
+            return Err(SocialDlError::UnauthorizedUrl(
+                "IP literals in CDN URLs are strictly blocked".into(),
+            ));
+        }
+
+        const EXACT_SOCIAL_CDNS: &[&str] = &[
+            "pbs.twimg.com",
+            "ton.twimg.com",
+            "i.redd.it",
+            "preview.redd.it",
+            "external-preview.redd.it",
+            "i.pinimg.com",
+            "cdn.bsky.app",
+            "live.staticflickr.com",
+            "i.ytimg.com",
+        ];
+        const SUFFIX_SOCIAL_CDNS: &[&str] = &[
+            ".cdninstagram.com",
+            ".fbcdn.net",
+            ".tiktokcdn.com",
+            ".tiktokcdn-us.com",
+            ".tiktokcdn-eu.com",
+            ".media.tumblr.com",
+            ".pinimg.com",
+        ];
+
+        let allowed = EXACT_SOCIAL_CDNS.contains(&host.as_str())
+            || SUFFIX_SOCIAL_CDNS
+                .iter()
+                .any(|suffix| host.ends_with(suffix) && host.len() > suffix.len());
+
+        if !allowed {
+            return Err(SocialDlError::UnsupportedPlatform(host));
+        }
+
+        let canonical = parsed.to_string();
+        Ok(ValidatedMediaUrl {
+            original: trimmed.to_string(),
+            normalized: parsed,
+            canonical,
+            platform,
+        })
+    }
+
     fn match_host_and_path(host: &str, path: &str) -> Option<&'static PlatformDefinition> {
         let lower_host = host.trim_end_matches('.').to_ascii_lowercase();
 
