@@ -894,7 +894,12 @@ fn extract_ending_with_from_zip(
                 reason: e.to_string(),
                 retryable: false,
             })?;
-        let normalized_name = entry.name().replace('\\', "/");
+        let raw_name = entry.name().map_err(|e| SocialDlError::EngineExecution {
+            tool: "Zip Extractor".into(),
+            reason: format!("Invalid zip entry name: {e}"),
+            retryable: false,
+        })?;
+        let normalized_name = raw_name.replace('\\', "/");
         if normalized_name.ends_with(suffix) {
             let mut out = std::fs::File::create(dest)?;
             std::io::copy(&mut entry, &mut out)?;

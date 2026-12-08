@@ -40,7 +40,7 @@ tokio-stream = { version = "0.1", features = ["sync"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-trait = "0.1"
 tempfile = "3.16"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "z"
