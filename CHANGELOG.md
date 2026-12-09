@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Harden direct HTTP DNS resolution and restrict redirect targets; add private/mapped IP regression checks.
+- Protect concurrent duplicate submissions, compare complete download preferences, support cancellation during media inspection, and preserve video files in mixed galleries.
+
 - Prepare 0.4.10: use the compiled main-branch userscript as the update source, refresh playback quality on adaptive video changes, expire overlay inspection cache, and fix cancellation registration races.
 
 - Replace the persistent SocialDL text launcher with a compact icon and optional hidden mode; workspace remains accessible by menu or Alt+Shift+D.

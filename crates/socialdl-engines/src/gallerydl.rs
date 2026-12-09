@@ -190,7 +190,14 @@ impl DownloadEngine for GalleryDlEngine {
                 ..TaskProgress::default()
             },
         );
-        let inspection = self.inspect(&ctx.url, config).await.ok();
+        let mut cancel = ctx.cancel_rx.clone();
+        let inspection = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|value| *value) => {
+                return Err(SocialDlError::Validation("Task cancelled by user".into()));
+            }
+            result = self.inspect(&ctx.url, config) => result.ok(),
+        };
 
         (ctx.on_progress)(
             TaskState::Downloading,
@@ -325,7 +332,8 @@ impl DownloadEngine for GalleryDlEngine {
                 .unwrap_or("jpg")
                 .to_string();
 
-            let (working_file, final_ext) = if ctx.preferences.image_format != ImageFormat::Original
+            let (working_file, final_ext) = if !matches!(orig_ext.to_ascii_lowercase().as_str(), "mp4" | "webm" | "mov" | "mkv" | "m4v")
+                && ctx.preferences.image_format != ImageFormat::Original
                 && let Some(target_ext) = ctx.preferences.image_format.as_ext()
                 && !orig_ext.eq_ignore_ascii_case(target_ext)
                 && let Some(ref ff) = ffmpeg_bin

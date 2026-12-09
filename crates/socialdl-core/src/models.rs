@@ -262,7 +262,7 @@ pub enum CookiePolicy {
     CookieFile,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadPreferences {
     #[serde(default = "default_mode")]
     pub mode: DownloadMode,

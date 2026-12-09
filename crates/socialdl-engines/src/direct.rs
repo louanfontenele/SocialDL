@@ -5,20 +5,20 @@ use async_trait::async_trait;
 use chrono::Utc;
 use futures_util::StreamExt;
 use reqwest::Client;
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::redirect::Policy;
 use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
     DirectMediaUrl, EngineKind, ImageFormat, MediaInspection, MediaKind, TaskProgress, TaskState,
 };
-use socialdl_core::platforms::ValidatedMediaUrl;
+use socialdl_core::platforms::{PlatformRegistry, ValidatedMediaUrl};
 use socialdl_core::security::{is_global_unicast_ip, resolve_safe_output_path};
 use std::collections::HashMap;
 use std::io::Write;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::net::lookup_host;
-use url::Url;
 
 const MAX_DIRECT_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB cap
 
@@ -34,6 +34,8 @@ impl DirectHttpEngine {
         let http = Client::builder()
             .user_agent(format!("SocialDL/{}", env!("CARGO_PKG_VERSION")))
             .redirect(Policy::none())
+            .no_proxy()
+            .dns_resolver(Arc::new(PublicDnsResolver))
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(600))
             .build()
@@ -44,11 +46,23 @@ impl DirectHttpEngine {
 
     async fn get_following_safe_redirects(
         &self,
-        initial: &Url,
+        initial: &ValidatedMediaUrl,
     ) -> Result<reqwest::Response, SocialDlError> {
-        let mut current = initial.clone();
+        let mut current = initial.normalized.clone();
         for _ in 0..=5 {
-            verify_remote_target_ssrf(&current).await?;
+            if current.scheme() != "https"
+                || (PlatformRegistry::validate_social_cdn_asset_url(
+                    current.as_str(),
+                    initial.platform,
+                )
+                .is_err()
+                    && !PlatformRegistry::validate_url(current.as_str())
+                        .is_ok_and(|v| v.platform.id == initial.platform.id))
+            {
+                return Err(SocialDlError::SecurityViolation(
+                    "Redirect outside registered social/CDN domains".into(),
+                ));
+            }
             let resp = self.http.get(current.clone()).send().await.map_err(|e| {
                 SocialDlError::EngineExecution {
                     tool: "direct-http".into(),
@@ -80,48 +94,25 @@ impl DirectHttpEngine {
     }
 }
 
-async fn verify_remote_target_ssrf(url: &Url) -> Result<(), SocialDlError> {
-    if url.scheme() != "https" {
-        return Err(SocialDlError::SecurityViolation(
-            "Direct HTTP downloader strictly allows HTTPS destinations only".into(),
-        ));
-    }
-    if let Some(port) = url.port()
-        && port != 443
-    {
-        return Err(SocialDlError::SecurityViolation(
-            "Direct HTTP downloader forbids non-443 ports".into(),
-        ));
-    }
-    let host = url
-        .host_str()
-        .ok_or_else(|| SocialDlError::UnauthorizedUrl("Missing host".into()))?;
+// The resolver is used by the actual HTTP connection, not a separate preflight DNS lookup.
+struct PublicDnsResolver;
 
-    let addrs = lookup_host((host, 443))
-        .await
-        .map_err(|e| SocialDlError::EngineExecution {
-            tool: "direct-http".into(),
-            reason: format!("DNS resolution failed for {host}: {e}"),
-            retryable: true,
-        })?;
-
-    let mut resolved_any = false;
-    for sock in addrs {
-        resolved_any = true;
-        if !is_global_unicast_ip(&sock.ip()) {
-            return Err(SocialDlError::SecurityViolation(format!(
-                "Blocked SSRF attempt: {host} resolved to non-global IP {}",
-                sock.ip()
-            )));
-        }
+impl Resolve for PublicDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addresses: Vec<_> = lookup_host((host.as_str(), 443)).await?.collect();
+            if addresses.is_empty() || addresses.iter().any(|addr| !is_global_unicast_ip(&addr.ip()))
+            {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Blocked non-global DNS destination",
+                )
+                .into());
+            }
+            Ok(Box::new(addresses.into_iter()) as Addrs)
+        })
     }
-
-    if !resolved_any {
-        return Err(SocialDlError::UnauthorizedUrl(format!(
-            "No DNS records resolved for {host}"
-        )));
-    }
-    Ok(())
 }
 
 fn infer_media_ext_from_content_type(ct: &str) -> Option<&'static str> {
@@ -157,7 +148,7 @@ impl DownloadEngine for DirectHttpEngine {
         url: &ValidatedMediaUrl,
         _config: &AppConfig,
     ) -> Result<MediaInspection, SocialDlError> {
-        let resp = self.get_following_safe_redirects(&url.normalized).await?;
+        let resp = self.get_following_safe_redirects(url).await?;
         let ct = resp
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
@@ -232,7 +223,7 @@ impl DownloadEngine for DirectHttpEngine {
         config: &AppConfig,
     ) -> Result<EngineDownloadResult, SocialDlError> {
         let resp = self
-            .get_following_safe_redirects(&ctx.url.normalized)
+            .get_following_safe_redirects(&ctx.url)
             .await?;
         if !resp.status().is_success() {
             return Err(SocialDlError::EngineExecution {

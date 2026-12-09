@@ -37,6 +37,7 @@ pub struct QueueManager {
     tasks: RwLock<HashMap<Uuid, DownloadTask>>,
     cancel_senders: RwLock<HashMap<Uuid, watch::Sender<bool>>>,
     paused: RwLock<bool>,
+    submit_lock: tokio::sync::Mutex<()>,
     scheduler_notify: Notify,
     event_tx: tokio::sync::broadcast::Sender<BridgeEvent>,
 }
@@ -67,6 +68,7 @@ impl QueueManager {
             tasks: RwLock::new(map),
             cancel_senders: RwLock::new(HashMap::new()),
             paused: RwLock::new(false),
+            submit_lock: tokio::sync::Mutex::new(()),
             scheduler_notify: Notify::new(),
             event_tx,
         });
@@ -128,17 +130,17 @@ impl QueueManager {
         let validated = PlatformRegistry::validate_url(&req.url)?;
         let cfg = self.config.read().await.clone();
 
+        // Serialize submission so concurrent tabs cannot both pass the duplicate check.
+        let _submission = self.submit_lock.lock().await;
         // Duplicate prevention check (active queue + verified existing history files)
         if cfg.queue.prevent_duplicates && !req.allow_duplicate {
             {
                 let tasks = self.tasks.read().await;
                 if let Some(existing) = tasks.values().find(|t| {
                     t.canonical_url == validated.canonical
-                        && t.preferences.mode == req.preferences.mode
-                        && t.preferences.format_id == req.preferences.format_id
-                        && t.preferences.max_height == req.preferences.max_height
-                        && t.preferences.max_fps == req.preferences.max_fps
-                        && (t.state == TaskState::Queued
+                        && t.preferences == req.preferences
+                        && t.fallback_media_url == req.fallback_media_url
+                        && (matches!(t.state, TaskState::Queued | TaskState::Retrying)
                             || t.state.is_active()
                             || (t.state == TaskState::Completed
                                 && !t.output_files.is_empty()
@@ -152,10 +154,9 @@ impl QueueManager {
                     )));
                 }
             }
-            let has_explicit_quality = req.preferences.format_id.is_some()
-                || req.preferences.max_height.is_some()
-                || req.preferences.max_fps.is_some();
-            if !has_explicit_quality
+            // Legacy history has no preferences; only default downloads can use this fallback.
+            if req.preferences == socialdl_core::models::DownloadPreferences::default()
+                && req.fallback_media_url.is_none()
                 && let Ok(Some(hist)) = self
                     .storage
                     .find_existing_history_for_url(&validated.canonical)

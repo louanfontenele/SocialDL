@@ -86,6 +86,15 @@ mod tests {
             &"100.64.0.1".parse::<IpAddr>().unwrap()
         ));
         assert!(!is_global_unicast_ip(&"::1".parse::<IpAddr>().unwrap()));
+        for address in [
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+            "2001:db8::1",
+            "198.18.0.1",
+            "240.0.0.1",
+        ] {
+            assert!(!is_global_unicast_ip(&address.parse::<IpAddr>().unwrap()));
+        }
         assert!(!is_global_unicast_ip(&"fe80::1".parse::<IpAddr>().unwrap()));
         assert!(is_global_unicast_ip(&"8.8.8.8".parse::<IpAddr>().unwrap()));
         assert!(is_global_unicast_ip(

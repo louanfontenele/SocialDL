@@ -531,7 +531,14 @@ impl DownloadEngine for YtDlpEngine {
                 ..TaskProgress::default()
             },
         );
-        let inspection = self.inspect(&ctx.url, config).await.ok();
+        let mut cancel = ctx.cancel_rx.clone();
+        let inspection = tokio::select! {
+            biased;
+            _ = cancel.wait_for(|value| *value) => {
+                return Err(SocialDlError::Validation("Task cancelled by user".into()));
+            }
+            result = self.inspect(&ctx.url, config) => result.ok(),
+        };
 
         (ctx.on_progress)(
             TaskState::Preparing,

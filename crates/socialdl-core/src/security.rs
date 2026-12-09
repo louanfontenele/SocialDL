@@ -36,10 +36,18 @@ pub fn is_global_unicast_ip(ip: &IpAddr) -> bool {
                 && !v4.is_documentation()
                 && !v4.is_unspecified()
                 && !v4.is_multicast()
+                && v4.octets()[0] != 0
+                && v4.octets()[0] < 240
+                && !(v4.octets()[0] == 198 && (18..=19).contains(&v4.octets()[1]))
                 && !(v4.octets()[0] == 100 && (v4.octets()[1] & 0b1100_0000) == 0b0100_0000)
         }
         IpAddr::V6(v6) => {
-            !v6.is_loopback()
+            if let Some(v4) = v6.to_ipv4_mapped() {
+                return is_global_unicast_ip(&IpAddr::V4(v4));
+            }
+            (v6.segments()[0] & 0xe000) == 0x2000
+                && !(v6.segments()[0] == 0x2001 && v6.segments()[1] == 0x0db8)
+                && !v6.is_loopback()
                 && !v6.is_unspecified()
                 && !v6.is_multicast()
                 && (v6.segments()[0] & 0xfe00) != 0xfc00 // Unique local (fc00::/7)
