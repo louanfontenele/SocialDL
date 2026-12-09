@@ -4,6 +4,12 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.9] - 2026-12-09
+
+### Fixed
+- **Overlay Floating Above Cropped X/Twitter Images & Narrow Videos**: Added `getVisibleElementRect()` to intersect media bounding boxes with `overflow: hidden|clip` crop ancestors (`[data-testid="tweetPhoto"]`, `[data-testid="videoPlayer"]`, etc.) so negative-offset cropped images and videos never place the floating pill above the visible media frame over tweet text.
+- **Compact Mode on Smaller / Portrait Videos**: Updated `resolveVisualPlayerFrame()` to anchor tightly to `<video>` whenever its player container is >12% wider or taller than the video itself, tightened the top hover hit-box to `-4px`, raised the auto-compact threshold to `460×260px`, and added a persistent **Overlay Button Size** setting (`Auto`, `Always Compact`, `Always Full`).
+
 ## [0.4.8] - 2026-12-09
 
 ### Improved

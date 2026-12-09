@@ -27,6 +27,7 @@ import {
   BridgeApiError,
   type LocalBridgeClient,
   type OverlayCornerPref,
+  type OverlaySizePref,
 } from "../api/client";
 import {
   type AppConfig,
@@ -76,6 +77,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
 
   const [locale, setLocale] = useState<SupportedLocale>("en-US");
   const [overlayCorner, setOverlayCorner] = useState<OverlayCornerPref>("top-right");
+  const [overlaySize, setOverlaySize] = useState<OverlaySizePref>("auto");
   const [dockTop, setDockTop] = useState<number>(84);
   const t = TRANSLATIONS[locale];
 
@@ -212,15 +214,17 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   useEffect(() => {
     void (async () => {
       await client.init();
-      const [savedTheme, savedLang, savedCorner, savedDockTop] = await Promise.all([
+      const [savedTheme, savedLang, savedCorner, savedSize, savedDockTop] = await Promise.all([
         client.getStoredTheme(),
         client.getStoredLocale(),
         client.getStoredOverlayCorner(),
+        client.getStoredOverlaySize(),
         client.getStoredDockTop(),
       ]);
       setThemePref(savedTheme);
       setLocale(savedLang);
       setOverlayCorner(savedCorner);
+      setOverlaySize(savedSize);
       setDockTop(Math.max(16, Math.min(window.innerHeight - 64, savedDockTop)));
       await refreshBridgeData();
     })();
@@ -622,6 +626,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       {/* IDM / MisterDownloadManager-style Draggable Video Hover Download Pill */}
       <VideoCornerOverlay
         corner={overlayCorner}
+        sizePref={overlaySize}
         onSetCorner={(next) => {
           setOverlayCorner(next);
           void client.setStoredOverlayCorner(next);
@@ -1522,22 +1527,41 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                 </label>
               </div>
 
-              <label className="flex flex-col gap-1">
-                <span className="text-muted">{t.settingsOverlayCorner}</span>
-                <select
-                  value={overlayCorner}
-                  onChange={(e) => {
-                    const next = e.target.value as OverlayCornerPref;
-                    setOverlayCorner(next);
-                    void client.setStoredOverlayCorner(next);
-                  }}
-                  className="rounded-lg border border-border bg-surface-secondary px-2 py-1.5 text-foreground"
-                >
-                  <option value="top-right">{t.cornerTopRight}</option>
-                  <option value="top-left">{t.cornerTopLeft}</option>
-                  <option value="disabled">{t.cornerDisabled}</option>
-                </select>
-              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted">{t.settingsOverlayCorner}</span>
+                  <select
+                    value={overlayCorner}
+                    onChange={(e) => {
+                      const next = e.target.value as OverlayCornerPref;
+                      setOverlayCorner(next);
+                      void client.setStoredOverlayCorner(next);
+                    }}
+                    className="rounded-lg border border-border bg-surface-secondary px-2 py-1.5 text-foreground"
+                  >
+                    <option value="top-right">{t.cornerTopRight}</option>
+                    <option value="top-left">{t.cornerTopLeft}</option>
+                    <option value="disabled">{t.cornerDisabled}</option>
+                  </select>
+                </label>
+
+                <label className="flex flex-col gap-1">
+                  <span className="text-muted">{t.settingsOverlaySize}</span>
+                  <select
+                    value={overlaySize}
+                    onChange={(e) => {
+                      const next = e.target.value as OverlaySizePref;
+                      setOverlaySize(next);
+                      void client.setStoredOverlaySize(next);
+                    }}
+                    className="rounded-lg border border-border bg-surface-secondary px-2 py-1.5 text-foreground"
+                  >
+                    <option value="auto">{t.overlaySizeAuto}</option>
+                    <option value="compact">{t.overlaySizeCompact}</option>
+                    <option value="full">{t.overlaySizeFull}</option>
+                  </select>
+                </label>
+              </div>
 
               {settings && (
                 <>

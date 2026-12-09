@@ -97,6 +97,10 @@ export interface TranslationDictionary {
   overlaySwitchCorner: string;
   overlayHideOnMedia: string;
   settingsOverlayCorner: string;
+  settingsOverlaySize: string;
+  overlaySizeAuto: string;
+  overlaySizeCompact: string;
+  overlaySizeFull: string;
   cornerTopRight: string;
   cornerTopLeft: string;
   cornerDisabled: string;
@@ -204,6 +208,10 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlaySwitchCorner: "Move button to opposite corner",
     overlayHideOnMedia: "Hide button on this media",
     settingsOverlayCorner: "Video Corner Overlay Position",
+    settingsOverlaySize: "Overlay Button Size",
+    overlaySizeAuto: "Auto (Compact on small media)",
+    overlaySizeCompact: "Always Compact (Icon only)",
+    overlaySizeFull: "Always Full Pill",
     cornerTopRight: "Top-Right Corner",
     cornerTopLeft: "Top-Left Corner",
     cornerDisabled: "Disabled",
@@ -309,6 +317,10 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlaySwitchCorner: "Mover botão para o outro canto",
     overlayHideOnMedia: "Ocultar botão nesta mídia",
     settingsOverlayCorner: "Posição do Botão Sobre Vídeos",
+    settingsOverlaySize: "Tamanho do Botão Flutuante",
+    overlaySizeAuto: "Automático (Compacto em mídias menores)",
+    overlaySizeCompact: "Sempre Compacto (Só ícone)",
+    overlaySizeFull: "Sempre Completo",
     cornerTopRight: "Canto Superior Direito",
     cornerTopLeft: "Canto Superior Esquerdo",
     cornerDisabled: "Desativado",

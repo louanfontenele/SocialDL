@@ -767,6 +767,65 @@ export function resolvePostUrlFromMediaElement(mediaEl: Element): string | null 
   }
 }
 
+function makeDomRect(left: number, top: number, right: number, bottom: number): DOMRect {
+  const width = Math.max(0, right - left);
+  const height = Math.max(0, bottom - top);
+  return {
+    left,
+    top,
+    right: left + width,
+    bottom: top + height,
+    width,
+    height,
+    x: left,
+    y: top,
+    toJSON: () => ({ left, top, right: left + width, bottom: top + height, width, height }),
+  } as DOMRect;
+}
+
+/**
+ * Returns the visible bounding box of a media element clipped against any `overflow: hidden|clip`
+ * ancestors (such as X/Twitter `[data-testid="tweetPhoto"]` or `[data-testid="videoPlayer"]`,
+ * which often center-crop taller `<img>`/`<video>` elements using negative offsets).
+ */
+export function getVisibleElementRect(el: Element): DOMRect {
+  const raw = el.getBoundingClientRect();
+  if (raw.width <= 0 || raw.height <= 0) return raw;
+
+  let left = raw.left;
+  let top = raw.top;
+  let right = raw.right;
+  let bottom = raw.bottom;
+
+  let cur: Element | null = el.parentElement;
+  for (let depth = 0; cur && cur !== document.body && cur !== document.documentElement && depth < 8; depth++) {
+    const style = window.getComputedStyle(cur);
+    const clipsX = style.overflow === "hidden" || style.overflow === "clip" || style.overflowX === "hidden" || style.overflowX === "clip";
+    const clipsY = style.overflow === "hidden" || style.overflow === "clip" || style.overflowY === "hidden" || style.overflowY === "clip";
+    const isMediaCropContainer = cur.matches?.('[data-testid="tweetPhoto"], [data-testid="videoPlayer"], [data-test-id="pin-visual-wrapper"]') ?? false;
+
+    if (clipsX || clipsY || isMediaCropContainer) {
+      const cr = cur.getBoundingClientRect();
+      if (cr.width > 0 && cr.height > 0) {
+        if (clipsX || isMediaCropContainer) {
+          left = Math.max(left, cr.left);
+          right = Math.min(right, cr.right);
+        }
+        if (clipsY || isMediaCropContainer) {
+          top = Math.max(top, cr.top);
+          bottom = Math.min(bottom, cr.bottom);
+        }
+      }
+    }
+    cur = cur.parentElement;
+  }
+
+  if (right <= left || bottom <= top) {
+    return raw;
+  }
+  return makeDomRect(left, top, right, bottom);
+}
+
 function isUsableMediaRect(rect: DOMRect, minWidth: number, minHeight: number): boolean {
   if (rect.width < minWidth || rect.height < minHeight) return false;
   return (
@@ -880,29 +939,34 @@ export function getVideoQualityHint(video: HTMLVideoElement): string | undefined
   return undefined;
 }
 
-function resolveVisualPlayerFrame(video: HTMLVideoElement, videoRect: DOMRect): {
+function resolveVisualPlayerFrame(video: HTMLVideoElement, rawVideoRect: DOMRect): {
   frameEl: Element;
   frameRect: DOMRect;
 } {
+  const videoRect = getVisibleElementRect(video);
+  const effectiveVideoRect =
+    videoRect.width > 0 && videoRect.height > 0 ? videoRect : rawVideoRect;
+
   const playerFrame = video.closest(
     '#movie_player, [data-testid="videoPlayer"], [data-e2e="browse-video"], [data-e2e="feed-video"], [id^="xgwrapper-"], shreddit-player',
   );
   if (playerFrame) {
-    const r = playerFrame.getBoundingClientRect();
-    // On YouTube Theater Mode, `#movie_player` spans full viewport width with wide black bars;
-    // anchor directly to the `<video>` rect when `#movie_player` is >15% wider than the video frame!
+    const r = getVisibleElementRect(playerFrame);
+    // When a player wrapper (`#movie_player` in Theater Mode, or `[data-testid="videoPlayer"]`
+    // around a narrower portrait video on X/Twitter) is significantly wider or taller than the
+    // actual `<video>` frame, anchor directly to `<video>` so the corner pill & compact mode fit tightly.
     if (
-      playerFrame.id === "movie_player" &&
-      r.width > videoRect.width * 1.15 &&
-      isUsableMediaRect(videoRect, 150, 110)
+      (r.width > effectiveVideoRect.width * 1.12 ||
+        r.height > effectiveVideoRect.height * 1.12) &&
+      isUsableMediaRect(effectiveVideoRect, 120, 90)
     ) {
-      return { frameEl: video, frameRect: videoRect };
+      return { frameEl: video, frameRect: effectiveVideoRect };
     }
-    if (isUsableMediaRect(r, 150, 110)) {
+    if (isUsableMediaRect(r, 120, 90)) {
       return { frameEl: playerFrame, frameRect: r };
     }
   }
-  return { frameEl: video, frameRect: videoRect };
+  return { frameEl: video, frameRect: effectiveVideoRect };
 }
 
 const VIDEO_ONLY_PLATFORM_IDS = new Set([
@@ -1027,15 +1091,14 @@ export function detectHoveredMediaAtPoint(
   let bestVideo: { video: HTMLVideoElement; rect: DOMRect; area: number } | null = null;
 
   for (const vid of videos) {
-    const rect = vid.getBoundingClientRect();
+    const rect = getVisibleElementRect(vid);
     if (!isEligibleVideoElement(vid, rect)) continue;
 
-    // Expand hit-box slightly around the top edge so moving toward an outside-above pill stays locked
     if (
-      clientX >= rect.left - 8 &&
-      clientX <= rect.right + 8 &&
-      clientY >= rect.top - 40 &&
-      clientY <= rect.bottom + 8
+      clientX >= rect.left - 4 &&
+      clientX <= rect.right + 4 &&
+      clientY >= rect.top - 4 &&
+      clientY <= rect.bottom + 4
     ) {
       const area = rect.width * rect.height;
       if (!bestVideo || area < bestVideo.area) {
@@ -1084,12 +1147,12 @@ export function detectHoveredMediaAtPoint(
         );
         if (mediaWrap) {
           for (const img of mediaWrap.querySelectorAll("img")) {
-            const r = img.getBoundingClientRect();
+            const r = getVisibleElementRect(img);
             if (
-              clientX >= r.left - 6 &&
-              clientX <= r.right + 6 &&
-              clientY >= r.top - 32 &&
-              clientY <= r.bottom + 6 &&
+              clientX >= r.left - 4 &&
+              clientX <= r.right + 4 &&
+              clientY >= r.top - 4 &&
+              clientY <= r.bottom + 4 &&
               !isDecorativeOrAvatarImage(img, r)
             ) {
               candidateImg = img;
@@ -1100,7 +1163,7 @@ export function detectHoveredMediaAtPoint(
       }
 
       if (candidateImg) {
-        const imgRect = candidateImg.getBoundingClientRect();
+        const imgRect = getVisibleElementRect(candidateImg);
         if (isDecorativeOrAvatarImage(candidateImg, imgRect)) continue;
         // Skip if this image is a poster/cover thumbnail inside an active video wrapper
         if (
@@ -1188,7 +1251,7 @@ export function detectActiveViewportVideo(): HoveredMediaTarget | null {
   let best: { video: HTMLVideoElement; rect: DOMRect; score: number } | null = null;
 
   for (const vid of videos) {
-    const rect = vid.getBoundingClientRect();
+    const rect = getVisibleElementRect(vid);
     if (!isEligibleVideoElement(vid, rect)) continue;
 
     // Calculate visible intersection with viewport

@@ -298,4 +298,55 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     expect(hit2?.kind).toBe("video");
     expect(hit2?.postUrl).toBe("https://www.instagram.com/reel/VIDPOST222/");
   });
+
+  it("clips cropped X/Twitter tweetPhoto images and anchors narrow videos tightly inside wide videoPlayer wrappers", () => {
+    Object.defineProperty(window, "innerWidth", { value: 1440, writable: true });
+    Object.defineProperty(window, "innerHeight", { value: 900, writable: true });
+    Object.defineProperty(window, "location", {
+      value: new URL("https://x.com/home"),
+      writable: true,
+    });
+
+    document.body.innerHTML = `
+      <article data-testid="tweet">
+        <a href="https://x.com/user1/status/111111111111111111"><time>1h</time></a>
+        <div id="crop-wrap" data-testid="tweetPhoto" style="overflow: hidden;">
+          <img id="cropped-img" src="https://pbs.twimg.com/media/CropTest123?format=jpg&name=large" />
+        </div>
+      </article>
+      <article data-testid="tweet">
+        <a href="https://x.com/user2/status/222222222222222222"><time>2h</time></a>
+        <div id="wide-player" data-testid="videoPlayer" style="overflow: hidden;">
+          <video id="narrow-vid"></video>
+        </div>
+      </article>
+    `;
+
+    const cropWrap = document.getElementById("crop-wrap")!;
+    const croppedImg = document.getElementById("cropped-img")!;
+    cropWrap.getBoundingClientRect = () =>
+      ({ left: 100, top: 150, right: 600, bottom: 450, width: 500, height: 300, x: 100, y: 150, toJSON: () => ({}) }) as DOMRect;
+    // Unclipped <img> extends 60px above the visible rounded tweetPhoto border
+    croppedImg.getBoundingClientRect = () =>
+      ({ left: 100, top: 90, right: 600, bottom: 510, width: 500, height: 420, x: 100, y: 90, toJSON: () => ({}) }) as DOMRect;
+
+    const imgHit = detectHoveredMediaAtPoint(300, 260, croppedImg);
+    expect(imgHit).not.toBeNull();
+    expect(imgHit?.kind).toBe("image");
+    expect(imgHit?.rect.top).toBe(150);
+    expect(imgHit?.rect.height).toBe(300);
+
+    const widePlayer = document.getElementById("wide-player")!;
+    const narrowVid = document.getElementById("narrow-vid")!;
+    widePlayer.getBoundingClientRect = () =>
+      ({ left: 100, top: 500, right: 620, bottom: 820, width: 520, height: 320, x: 100, y: 500, toJSON: () => ({}) }) as DOMRect;
+    narrowVid.getBoundingClientRect = () =>
+      ({ left: 100, top: 500, right: 386, bottom: 820, width: 286, height: 320, x: 100, y: 500, toJSON: () => ({}) }) as DOMRect;
+
+    const vidHit = detectHoveredMediaAtPoint(220, 620, narrowVid);
+    expect(vidHit).not.toBeNull();
+    expect(vidHit?.kind).toBe("video");
+    expect(vidHit?.rect.width).toBe(286);
+    expect(vidHit?.rect.top).toBe(500);
+  });
 });

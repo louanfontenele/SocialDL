@@ -15,7 +15,7 @@ import {
   X,
 } from "lucide-react";
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import type { OverlayCornerPref } from "../api/client";
+import type { OverlayCornerPref, OverlaySizePref } from "../api/client";
 import {
   type DownloadPreferences,
   type MediaInspection,
@@ -28,10 +28,12 @@ import {
   type HoveredMediaTarget,
   detectActiveViewportVideo,
   detectHoveredMediaAtPoint,
+  getVisibleElementRect,
 } from "../platforms/detector";
 
 interface VideoCornerOverlayProps {
   corner: OverlayCornerPref;
+  sizePref: OverlaySizePref;
   onSetCorner: (next: OverlayCornerPref) => void;
   connState: "checking" | "online_paired" | "online_unpaired" | "offline";
   onOpenPairing: () => void;
@@ -57,10 +59,12 @@ const DEFAULT_PILL_WIDTH = 224;
 const DEFAULT_PILL_HEIGHT = 34;
 const COMPACT_PILL_WIDTH = 68;
 const COMPACT_PILL_HEIGHT = 32;
-const COMPACT_WIDTH_THRESHOLD = 420;
-const COMPACT_HEIGHT_THRESHOLD = 240;
+const COMPACT_WIDTH_THRESHOLD = 460;
+const COMPACT_HEIGHT_THRESHOLD = 260;
 
-function isCompactMediaRect(rect: DOMRect): boolean {
+function resolveIsCompact(rect: DOMRect, sizePref: OverlaySizePref): boolean {
+  if (sizePref === "compact") return true;
+  if (sizePref === "full") return false;
   return rect.width < COMPACT_WIDTH_THRESHOLD || rect.height < COMPACT_HEIGHT_THRESHOLD;
 }
 
@@ -92,6 +96,7 @@ function hasNativeControlAtPoint(videoEl: Element, x: number, y: number): boolea
 
 export function VideoCornerOverlay({
   corner,
+  sizePref,
   onSetCorner,
   connState,
   onOpenPairing,
@@ -138,7 +143,7 @@ export function VideoCornerOverlay({
     ): OverlayPosition | null => {
       if (activeCorner === "disabled") return null;
 
-      const compact = isCompactMediaRect(rect);
+      const compact = resolveIsCompact(rect, sizePref);
       const inset = compact ? 8 : 10;
       const domW = pillRef.current?.offsetWidth || 0;
       const domH = pillRef.current?.offsetHeight || 0;
@@ -202,7 +207,7 @@ export function VideoCornerOverlay({
         compact,
       };
     },
-    [],
+    [sizePref],
   );
 
   const clearTimers = useCallback(() => {
@@ -307,7 +312,7 @@ export function VideoCornerOverlay({
             draggingRef.current.origTop + dyScreen,
           ),
         );
-        const rect = activeElementRef.current.getBoundingClientRect();
+        const rect = getVisibleElementRect(activeElementRef.current);
         customDragOffsetRef.current = {
           dx: nextLeft - rect.left,
           dy: nextTop - rect.top,
@@ -317,7 +322,7 @@ export function VideoCornerOverlay({
           left: Math.round(nextLeft),
           alignRight: nextLeft > rect.left + rect.width / 2,
           openUpward: window.innerHeight - (nextTop + DEFAULT_PILL_HEIGHT) < 235,
-          compact: isCompactMediaRect(rect),
+          compact: resolveIsCompact(rect, sizePref),
         });
         return;
       }
@@ -349,7 +354,7 @@ export function VideoCornerOverlay({
       draggingRef.current = null;
       const curPos = posRef.current;
       if (el && curPos) {
-        const rect = el.getBoundingClientRect();
+        const rect = getVisibleElementRect(el);
         const pillMid = curPos.left + (pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH) / 2;
         const preferred: OverlayCornerPref =
           pillMid < rect.left + rect.width / 2 ? "top-left" : "top-right";
@@ -402,7 +407,7 @@ export function VideoCornerOverlay({
           activeElementRef.current = null;
           return;
         }
-        const rect = el.getBoundingClientRect();
+        const rect = getVisibleElementRect(el);
         if (rect.bottom < 80 || rect.top > window.innerHeight - 80) {
           activeElementRef.current = null;
           setTarget(null);
@@ -455,6 +460,7 @@ export function VideoCornerOverlay({
     menuOpen,
     onSetCorner,
     scheduleHideIfNoActiveVideo,
+    sizePref,
   ]);
 
   useEffect(() => {
@@ -527,9 +533,11 @@ export function VideoCornerOverlay({
     const el = activeElementRef.current;
     if (el && el.isConnected && corner !== "disabled") {
       customDragOffsetRef.current = null;
-      setPos(computeSmartPosition(el, el.getBoundingClientRect(), corner));
+      const rect = getVisibleElementRect(el);
+      setTarget((prev) => (prev ? { ...prev, rect } : prev));
+      setPos(computeSmartPosition(el, rect, corner));
     }
-  }, [corner, computeSmartPosition]);
+  }, [corner, sizePref, computeSmartPosition]);
 
   if (corner === "disabled" || !target || !pos) {
     return null;

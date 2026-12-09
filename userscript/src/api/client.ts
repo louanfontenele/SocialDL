@@ -17,9 +17,11 @@ const STORAGE_PORT_KEY = "socialdl_bridge_port_v1";
 const STORAGE_THEME_KEY = "socialdl_ui_theme_v1";
 const STORAGE_LANG_KEY = "socialdl_ui_lang_v1";
 const STORAGE_CORNER_KEY = "socialdl_overlay_corner_v1";
+const STORAGE_OVERLAY_SIZE_KEY = "socialdl_overlay_size_v1";
 const STORAGE_DOCK_TOP_KEY = "socialdl_dock_top_px_v1";
 
 export type OverlayCornerPref = "top-right" | "top-left" | "disabled";
+export type OverlaySizePref = "auto" | "compact" | "full";
 
 export class BridgeApiError extends Error {
   public readonly explanation: ErrorExplanation;
@@ -82,6 +84,14 @@ export class LocalBridgeClient {
 
   async setStoredOverlayCorner(corner: OverlayCornerPref): Promise<void> {
     await gmSet(STORAGE_CORNER_KEY, corner);
+  }
+
+  async getStoredOverlaySize(): Promise<OverlaySizePref> {
+    return gmGet<OverlaySizePref>(STORAGE_OVERLAY_SIZE_KEY, "auto");
+  }
+
+  async setStoredOverlaySize(size: OverlaySizePref): Promise<void> {
+    await gmSet(STORAGE_OVERLAY_SIZE_KEY, size);
   }
 
   async getStoredDockTop(): Promise<number> {
@@ -431,7 +441,7 @@ export class LocalBridgeClient {
         method: "GET",
         headers: {
           Authorization: `Bearer ${this.token}`,
-          "X-SocialDL-Client": "userscript/0.4.8",
+          "X-SocialDL-Client": "userscript/0.4.9",
         },
         signal: controller.signal,
       });
