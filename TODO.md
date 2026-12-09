@@ -16,3 +16,12 @@
 - [ ] Add optional compile-time `tray` feature crate for non-headless desktop tray icon users.
 - [ ] Add native Linux container matrix smoke tests across Alpine, Fedora, and Arch in weekly scheduled CI.
 - [ ] Provision optional Authenticode (Windows) and Developer ID (macOS) signing secrets for tagged releases.
+
+
+## 0.4.10 follow-up validation
+
+- [ ] Real authenticated and public post smoke tests on X, Reddit, TikTok, Instagram, Facebook, Threads, Bluesky and Pinterest.
+- [ ] Browser performance benchmarks (CPU, RSS, long tasks, idle tabs) on Chromium and Gecko.
+- [ ] Full subprocess sandbox and cancellation across OS-specific process groups.
+- [ ] Reuse extracted metadata during the download itself and avoid duplicate extractor startup.
+- [ ] Resolve remaining maintenance/yanked dependency warnings with lockfile validation.

@@ -139,6 +139,10 @@ impl EngineRouter {
                 EngineKind::Mock => unreachable!(),
             };
             match res {
+                Ok(info) if matches!(mode, DownloadMode::Image | DownloadMode::Gallery)
+                    && info.image_count == 0 && !info.is_gallery => {
+                    last_err = Some(SocialDlError::Validation("No image gallery returned by the extractor".into()));
+                }
                 Ok(info) => return Ok(info),
                 Err(e @ SocialDlError::PlatformAuthRequired { .. }) => {
                     if auth_err.is_none() {
@@ -175,6 +179,10 @@ impl EngineRouter {
         for kind in order {
             if *ctx.cancel_rx.borrow() {
                 return Err(SocialDlError::Validation("Task cancelled by user".into()));
+            }
+            if kind == EngineKind::YtDlp && matches!(ctx.preferences.mode, DownloadMode::Gallery | DownloadMode::Image) {
+                // yt-dlp cannot honor gallery-dl image selection indices; never silently return only a video.
+                continue;
             }
             let step_ctx = ctx.clone();
             let res = match kind {

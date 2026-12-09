@@ -369,7 +369,7 @@ impl DependencyManager {
 
         for dep in discovered {
             let release = releases.get(dep.name.as_str());
-            let latest_version = release.map(|r| normalize_version_tag(&r.tag_name));
+            let latest_version = release.and_then(|r| release_version(&dep.name, r));
             let update_available = match (&dep.version, &latest_version) {
                 (Some(cur), Some(lat)) => is_remote_newer(cur, lat),
                 (None, Some(_)) => false,
@@ -397,8 +397,8 @@ impl DependencyManager {
         );
         for dep in &mut deps {
             if let Some(rel) = releases.get(dep.name.as_str()) {
-                let latest = normalize_version_tag(&rel.tag_name);
-                if let Some(ref cur) = dep.version
+                if let Some(latest) = release_version(&dep.name, rel)
+                    && let Some(ref cur) = dep.version
                     && is_remote_newer(cur, &latest)
                 {
                     dep.update_available = Some(latest);
@@ -574,8 +574,8 @@ impl DependencyManager {
                 "https://api.github.com/repos/denoland/deno/releases/latest",
             ),
             ("ffmpeg" | "ffprobe", _) => (
-                "BtbN/FFmpeg-Builds",
-                "https://api.github.com/repos/BtbN/FFmpeg-Builds/releases/latest",
+                "FFmpeg-Builds/FFmpeg-Builds",
+                "https://api.github.com/repos/FFmpeg-Builds/FFmpeg-Builds/releases?per_page=5",
             ),
             _ => {
                 return Err(SocialDlError::Validation(format!(
@@ -605,6 +605,20 @@ impl DependencyManager {
                 ),
                 retryable: true,
             });
+        }
+
+        if matches!(tool, "ffmpeg" | "ffprobe") {
+            let releases: Vec<GithubRelease> = resp.json().await.map_err(|e| {
+                SocialDlError::EngineExecution {
+                    tool: "Dependency Updater".into(),
+                    reason: format!("Failed parsing FFmpeg releases: {e}"),
+                    retryable: true,
+                }
+            })?;
+            return releases
+                .into_iter()
+                .find(|r| r.tag_name.starts_with("autobuild-") && release_version(tool, r).is_some())
+                .ok_or_else(|| SocialDlError::Validation("No versioned FFmpeg build found".into()));
         }
 
         resp.json::<GithubRelease>()
@@ -855,7 +869,12 @@ fn select_asset_for_current_platform(
     };
 
     for wanted in preferred_names {
-        if let Some(asset) = release.assets.iter().find(|a| a.name == *wanted) {
+        if let Some(asset) = release.assets.iter().find(|a| {
+            a.name == *wanted
+                || wanted.strip_prefix("ffmpeg-master-latest-").is_some_and(|suffix| {
+                    a.name.starts_with("ffmpeg-N-") && a.name.ends_with(&format!("-{suffix}"))
+                })
+        }) {
             return Ok(SelectedAsset {
                 asset_name: asset.name.clone(),
                 download_url: asset.browser_download_url.clone(),
@@ -1309,7 +1328,31 @@ fn normalize_version_tag(tag: &str) -> String {
     tag.trim().trim_start_matches('v').to_string()
 }
 
+fn ffmpeg_build_number(version: &str) -> Option<u64> {
+    version.strip_prefix("N-")?.split('-').next()?.parse().ok()
+}
+
+fn release_version(tool: &str, release: &GithubRelease) -> Option<String> {
+    if matches!(tool, "ffmpeg" | "ffprobe") {
+        return release.assets.iter().find_map(|asset| {
+            let mut parts = asset.name.strip_prefix("ffmpeg-N-")?.split('-');
+            let number = parts.next()?.parse::<u64>().ok()?;
+            let commit = parts.next()?;
+            if !commit.starts_with('g') || !commit[1..].chars().all(|c| c.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some(format!("N-{number}-{commit}"))
+        });
+    }
+    Some(normalize_version_tag(&release.tag_name))
+}
+
 fn is_remote_newer(current: &str, latest: &str) -> bool {
+    match (ffmpeg_build_number(current), ffmpeg_build_number(latest)) {
+        (Some(cur), Some(lat)) => return lat > cur,
+        (Some(_), None) | (None, Some(_)) => return false,
+        (None, None) => {}
+    }
     let cur = normalize_version_tag(current);
     let lat = normalize_version_tag(latest);
     if cur == lat || lat == "latest" {
@@ -1374,5 +1417,7 @@ mod version_tests {
         assert!(is_remote_newer("1.29.9", "v1.30.0"));
         assert!(!is_remote_newer("9.1-full_build", "autobuild-2026-12-09"));
         assert!(!is_remote_newer("9.1", "9.1.0"));
+        assert!(is_remote_newer("N-128000-gabc", "N-128001-gdef"));
+        assert!(!is_remote_newer("9.1", "N-128001-gdef"));
     }
 }

@@ -455,11 +455,11 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   // Contextual DOM detector + SPA navigation + keyboard shortcut Alt+Shift+D
   useEffect(() => {
     const cleanupDetector = startContextualMediaDetector({
-      onQuickDownload: (postUrl) => {
-        void mediaActionsRef.current.handleSubmitDownload(postUrl, defaultDownloadPreferences("auto"));
+      onQuickDownload: (postUrl, gallery) => {
+        void mediaActionsRef.current.handleSubmitDownload(postUrl, defaultDownloadPreferences(gallery ? "gallery" : "auto"));
       },
-      onInspect: (postUrl) => {
-        void mediaActionsRef.current.handleOpenInspector(postUrl);
+      onInspect: (postUrl, gallery) => {
+        void mediaActionsRef.current.handleOpenInspector(postUrl, gallery ? "gallery" : "auto");
       },
       onUrlChanged: () => {
         const detected = resolveCurrentPageMediaUrl();
@@ -1842,9 +1842,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         onOpenChange={setInspectOpen}
         inspection={inspection}
         loading={inspectLoading}
-        onSubmitDownload={async (url, prefs, titleHint) => {
-          await handleSubmitDownload(url, prefs, titleHint);
-        }}
+        onSubmitDownload={(url, prefs, titleHint) => handleSubmitDownload(url, prefs, titleHint)}
         t={t}
       />
     </div>

@@ -38,9 +38,9 @@ impl GalleryDlEngine {
 pub fn build_gallerydl_inspect_args(url: &ValidatedMediaUrl, config: &AppConfig) -> Vec<String> {
     let mut args = vec![
         "--ignore-config".to_string(),
-        "--dump-json".to_string(),
+        "--resolve-json".to_string(),
         "--range".to_string(),
-        "1-50".to_string(),
+        "1-500".to_string(),
     ];
     append_gallerydl_cookies(&mut args, config);
     args.push("--".to_string());
@@ -57,7 +57,7 @@ pub fn build_gallerydl_download_args(
 ) -> Vec<String> {
     let mut args = vec![
         "--ignore-config".to_string(),
-        "--dest".to_string(),
+        "--destination".to_string(),
         staging_dir.to_string_lossy().to_string(),
     ];
 
@@ -439,7 +439,7 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
             }
             let code = elems[0].as_i64().unwrap_or(0);
             if code == 2
-                && let Some(meta) = elems.get(1).and_then(|v| v.as_object())
+                && let Some(meta) = elems.get(1).and_then(|v| v.as_object()).or_else(|| elems.get(2).and_then(|v| v.as_object()))
             {
                 if title.is_none() {
                     title = meta
@@ -470,7 +470,12 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
                 let ext = meta
                     .and_then(|m| m.get("extension"))
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string());
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| {
+                        let parsed = url::Url::parse(asset_url.as_deref()?).ok()?;
+                        let ext = parsed.path().rsplit_once('.')?.1.to_ascii_lowercase();
+                        matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "mp4" | "webm" | "mov" | "mkv" | "m4v").then_some(ext)
+                    });
                 let width = meta
                     .and_then(|m| m.get("width"))
                     .and_then(|v| v.as_u64())
@@ -481,7 +486,7 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
                     .map(|h| h as u32);
 
                 let idx = gallery_items.len() + 1;
-                let is_video = matches!(ext.as_deref(), Some("mp4" | "webm" | "mov"));
+                let is_video = matches!(ext.as_deref(), Some("mp4" | "webm" | "mov" | "mkv" | "m4v"));
                 let kind = if is_video {
                     MediaKind::Video
                 } else if ext.as_deref() == Some("gif") {

@@ -31,7 +31,7 @@ interface InspectionModalProps {
   onOpenChange: (open: boolean) => void;
   inspection: MediaInspection | null;
   loading: boolean;
-  onSubmitDownload: (url: string, prefs: DownloadPreferences, titleHint?: string) => Promise<void>;
+  onSubmitDownload: (url: string, prefs: DownloadPreferences, titleHint?: string) => Promise<boolean>;
   t: TranslationDictionary;
 }
 
@@ -118,8 +118,8 @@ export function InspectionModal({
         selected_gallery_indices:
           inspection.gallery_items.length > 1 ? selectedGallery : null,
       };
-      await onSubmitDownload(inspection.canonical_url, prefs, inspection.title);
-      onOpenChange(false);
+      const queued = await onSubmitDownload(inspection.canonical_url, prefs, inspection.title);
+      if (queued) onOpenChange(false);
     } finally {
       setSubmitting(false);
     }

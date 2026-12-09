@@ -824,6 +824,8 @@ async fn patch_settings(
         return error_to_response(e);
     }
     *state.config.write().await = updated.clone();
+    state.inspect_cache.write().await.clear();
+    state.deps.invalidate_discovery_cache();
     Json(updated).into_response()
 }
 
@@ -897,6 +899,7 @@ async fn post_import_cookies_txt(
         return error_to_response(e);
     }
     *state.config.write().await = cfg.clone();
+    state.inspect_cache.write().await.clear();
 
     Json(serde_json::json!({
         "saved": true,

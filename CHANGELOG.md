@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Resolve intermediary gallery URLs, accept alternative metadata layouts and native media extensions, and route contextual gallery actions to the gallery engine. Preserve the modal when queue submission fails.
+- Use versioned FFmpeg build assets and compare master build sequence numbers instead of the floating latest tag; invalidate inspection cache when settings or cookies change.
+
 - Harden direct HTTP DNS resolution and restrict redirect targets; add private/mapped IP regression checks.
 - Protect concurrent duplicate submissions, compare complete download preferences, support cancellation during media inspection, and preserve video files in mixed galleries.
 

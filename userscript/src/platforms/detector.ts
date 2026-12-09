@@ -571,8 +571,8 @@ const CONTEXTUAL_PILL_CSS = `
  * non-duplicate contextual download/inspect pills without full-page scanning jank.
  */
 export function startContextualMediaDetector(callbacks: {
-  onQuickDownload: (url: string) => void;
-  onInspect: (url: string) => void;
+  onQuickDownload: (url: string, gallery?: boolean) => void;
+  onInspect: (url: string, gallery?: boolean) => void;
   onUrlChanged: (newUrl: string) => void;
 }): () => void {
   const adapter = detectPlatformForHost(window.location.hostname);
@@ -630,7 +630,8 @@ export function startContextualMediaDetector(callbacks: {
         e.preventDefault();
         e.stopPropagation();
         const freshUrl = adapter.resolvePostUrl?.(container) ?? postUrl;
-        callbacks.onQuickDownload(freshUrl);
+        const image = (postCard ?? container).querySelector("img");
+        callbacks.onQuickDownload(freshUrl, Boolean(image && detectMultiImageGalleryContext(image)));
       });
 
       const sep = document.createElement("span");
@@ -646,7 +647,8 @@ export function startContextualMediaDetector(callbacks: {
         e.preventDefault();
         e.stopPropagation();
         const freshUrl = adapter.resolvePostUrl?.(container) ?? postUrl;
-        callbacks.onInspect(freshUrl);
+        const image = (postCard ?? container).querySelector("img");
+        callbacks.onInspect(freshUrl, Boolean(image && detectMultiImageGalleryContext(image)));
       });
 
       wrap.append(dlBtn, sep, inspectBtn);
