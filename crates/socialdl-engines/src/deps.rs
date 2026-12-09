@@ -396,13 +396,12 @@ impl DependencyManager {
             self.fetch_all_latest_releases(config.dependencies.update_channel),
         );
         for dep in &mut deps {
-            if let Some(rel) = releases.get(dep.name.as_str()) {
-                if let Some(latest) = release_version(&dep.name, rel)
-                    && let Some(ref cur) = dep.version
-                    && is_remote_newer(cur, &latest)
-                {
-                    dep.update_available = Some(latest);
-                }
+            if let Some(rel) = releases.get(dep.name.as_str())
+                && let Some(latest) = release_version(&dep.name, rel)
+                && let Some(ref cur) = dep.version
+                && is_remote_newer(cur, &latest)
+            {
+                dep.update_available = Some(latest);
             }
         }
         deps
