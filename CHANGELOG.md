@@ -4,6 +4,11 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.8] - 2026-12-09
+
+### Improved
+- **Preserve All Original Detected Video Resolutions (`270p`, `540p`, `576p`, etc.)**: Updated `extract_quality_options` in `socialdl-engines` so authentic platform-specific resolutions detected by `yt-dlp` (such as `270p` on X/Twitter or `540p`/`576p` on TikTok and Instagram) are shown alongside standard tiers up to `2160p` (4K), deduplicated cleanly per resolution with priority for 60fps (`720p+`), embedded audio, and higher bitrate.
+
 ## [0.4.7] - 2026-12-09
 
 ### Improved

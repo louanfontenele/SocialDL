@@ -396,11 +396,26 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
         assert_eq!(opts[1].format_id, "299");
         assert_eq!(opts[2].badge, None);
 
-        // Non-standard video resolution falls back to exact native dimensions
+        // Platform-specific resolutions (e.g. X/Twitter 270p alongside 1080p/720p/360p)
+        // must all be preserved instead of dropped.
+        let twitter_formats = vec![
+            make_fmt("http-2176", 1920, 1080, 30.0, "avc1"),
+            make_fmt("http-832", 1280, 720, 30.0, "avc1"),
+            make_fmt("http-432", 640, 360, 30.0, "avc1"),
+            make_fmt("http-256", 480, 270, 30.0, "avc1"),
+        ];
+        let tw_opts = extract_quality_options(&twitter_formats);
+        let tw_labels: Vec<&str> = tw_opts.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(tw_labels, vec!["1080p", "720p", "360p", "270p"]);
+        assert_eq!(tw_opts[3].format_id, "http-256");
+        assert_eq!(tw_opts[3].tier, Some(270));
+
+        // Non-standard square video preserves its real resolution cleanly
         let square = vec![make_fmt("sq1", 640, 640, 30.0, "avc1")];
         let sq_opts = extract_quality_options(&square);
         assert_eq!(sq_opts.len(), 1);
-        assert_eq!(sq_opts[0].label, "640x640");
+        assert_eq!(sq_opts[0].label, "640p");
+        assert_eq!(sq_opts[0].tier, Some(640));
     }
 
     #[tokio::test]

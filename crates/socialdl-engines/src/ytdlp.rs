@@ -1068,13 +1068,12 @@ fn match_standard_quality_tier(short_side: u32) -> Option<u32> {
         .find(|&tier| short_side.abs_diff(tier) <= 16)
 }
 
-/// Curates real, supported video quality presets capped to the standard YouTube tier ladder
-/// (`2160p60 4K`, `1440p60 HD`, `1080p60 HD`, `720p60`, `480p`, `360p`, `240p`, `144p`),
-/// surfacing 60fps only when the media actually provides >=48fps streams, omitting unavailable tiers,
-/// and falling back to exact native dimensions (`WxH`) when media uses non-standard dimensions.
+/// Curates all real, supported video quality presets detected in `formats` (capped at 2160p 4K),
+/// normalizing minor +/-16px macroblock padding to standard tiers (`1088 -> 1080`) while preserving
+/// authentic platform-specific resolutions (such as `270p` on X/Twitter or `540p`/`576p` on TikTok
+/// and Instagram) and surfacing `60fps` only when the media actually provides >=48fps streams.
 pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPresetOption> {
     let mut by_tier: BTreeMap<u32, (u8, u64, QualityPresetOption)> = BTreeMap::new();
-    let mut non_standard_fallback: Option<(u64, QualityPresetOption)> = None;
 
     for f in formats {
         if !f.has_video {
@@ -1098,6 +1097,9 @@ pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPres
             continue;
         }
 
+        // Normalize macroblock padding near standard tiers (e.g. 1088 -> 1080) while preserving
+        // native non-standard resolutions (e.g. 270p, 540p, 576p, 640p).
+        let tier = match_standard_quality_tier(short_side).unwrap_or(short_side);
         let raw_fps = f.fps.unwrap_or(0.0);
         let rounded_fps = if raw_fps > 0.0 {
             Some(raw_fps.round() as u32)
@@ -1106,82 +1108,53 @@ pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPres
         };
         let bitrate = f.bitrate_kbps.unwrap_or(0.0).max(0.0) as u64;
 
-        if let Some(tier) = match_standard_quality_tier(short_side) {
-            let is_high_fps = tier >= 720 && raw_fps >= 48.0;
-            let label = if is_high_fps {
-                format!("{tier}p{}", rounded_fps.unwrap_or(60))
-            } else {
-                format!("{tier}p")
-            };
-            let badge = match tier {
-                2160 => Some("4K".to_string()),
-                1440 | 1080 => Some("HD".to_string()),
-                _ => None,
-            };
-
-            let vc = f.vcodec.as_deref().unwrap_or("");
-            let codec_rank: u8 = if vc.starts_with("avc1") || vc.starts_with("h264") {
-                3
-            } else if vc.starts_with("vp9") || vc.starts_with("vp09") {
-                2
-            } else {
-                1
-            };
-            let priority: u8 = (if is_high_fps { 10 } else { 0 }) + codec_rank;
-
-            let option = QualityPresetOption {
-                format_id: f.format_id.clone(),
-                tier: Some(tier),
-                width: f.width,
-                height: f.height,
-                fps: rounded_fps,
-                label,
-                badge,
-                ext: f.ext.clone(),
-                has_audio: f.has_audio,
-                filesize_bytes: f.filesize_bytes,
-                is_estimated_size: f.is_estimated_size,
-            };
-
-            let should_replace = match by_tier.get(&tier) {
-                None => true,
-                Some((prev_prio, prev_br, _)) => (priority, bitrate) > (*prev_prio, *prev_br),
-            };
-            if should_replace {
-                by_tier.insert(tier, (priority, bitrate, option));
-            }
+        let is_high_fps = tier >= 720 && raw_fps >= 48.0;
+        let label = if is_high_fps {
+            format!("{tier}p{}", rounded_fps.unwrap_or(60))
         } else {
-            let label = match (f.width, f.height) {
-                (Some(w), Some(h)) => format!("{w}x{h}"),
-                _ => format!("{short_side}p"),
-            };
-            let option = QualityPresetOption {
-                format_id: f.format_id.clone(),
-                tier: None,
-                width: f.width,
-                height: f.height,
-                fps: rounded_fps,
-                label,
-                badge: None,
-                ext: f.ext.clone(),
-                has_audio: f.has_audio,
-                filesize_bytes: f.filesize_bytes,
-                is_estimated_size: f.is_estimated_size,
-            };
-            if non_standard_fallback
-                .as_ref()
-                .is_none_or(|(prev_br, _)| bitrate > *prev_br)
-            {
-                non_standard_fallback = Some((bitrate, option));
-            }
+            format!("{tier}p")
+        };
+        let badge = match tier {
+            2160 => Some("4K".to_string()),
+            1440 | 1080 => Some("HD".to_string()),
+            _ => None,
+        };
+
+        let vc = f.vcodec.as_deref().unwrap_or("");
+        let codec_rank: u8 = if vc.starts_with("avc1") || vc.starts_with("h264") {
+            3
+        } else if vc.starts_with("vp9") || vc.starts_with("vp09") {
+            2
+        } else {
+            1
+        };
+        let audio_bonus: u8 = if f.has_audio { 1 } else { 0 };
+        let priority: u8 = (if is_high_fps { 20 } else { 0 }) + codec_rank * 2 + audio_bonus;
+
+        let option = QualityPresetOption {
+            format_id: f.format_id.clone(),
+            tier: Some(tier),
+            width: f.width,
+            height: f.height,
+            fps: rounded_fps,
+            label,
+            badge,
+            ext: f.ext.clone(),
+            has_audio: f.has_audio,
+            filesize_bytes: f.filesize_bytes,
+            is_estimated_size: f.is_estimated_size,
+        };
+
+        let should_replace = match by_tier.get(&tier) {
+            None => true,
+            Some((prev_prio, prev_br, _)) => (priority, bitrate) > (*prev_prio, *prev_br),
+        };
+        if should_replace {
+            by_tier.insert(tier, (priority, bitrate, option));
         }
     }
 
-    if !by_tier.is_empty() {
-        by_tier.into_values().rev().map(|(_, _, opt)| opt).collect()
-    } else {
-        non_standard_fallback.into_iter().map(|(_, opt)| opt).collect()
-    }
+    by_tier.into_values().rev().map(|(_, _, opt)| opt).collect()
 }
 
 fn normalize_codec(raw: Option<&str>) -> Option<String> {
