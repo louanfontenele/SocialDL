@@ -96,6 +96,10 @@ export interface TranslationDictionary {
   overlayInspectUrls: string;
   overlaySwitchCorner: string;
   overlayHideOnMedia: string;
+  settingsLauncher: string;
+  launcherCompact: string;
+  launcherHidden: string;
+  launcherHint: string;
   settingsOverlayCorner: string;
   settingsOverlaySize: string;
   overlaySizeAuto: string;
@@ -207,6 +211,10 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayInspectUrls: "Inspect streams & direct URLs",
     overlaySwitchCorner: "Move button to opposite corner",
     overlayHideOnMedia: "Hide button on this media",
+    settingsLauncher: "Workspace launcher",
+    launcherCompact: "Compact icon",
+    launcherHidden: "Hidden",
+    launcherHint: "Open SocialDL from the userscript manager menu or press Alt+Shift+D.",
     settingsOverlayCorner: "Video Corner Overlay Position",
     settingsOverlaySize: "Overlay Button Size",
     overlaySizeAuto: "Auto (Compact on small media)",
@@ -316,6 +324,10 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayInspectUrls: "Inspecionar streams e URLs diretas",
     overlaySwitchCorner: "Mover botão para o outro canto",
     overlayHideOnMedia: "Ocultar botão nesta mídia",
+    settingsLauncher: "Atalho do painel",
+    launcherCompact: "Ícone discreto",
+    launcherHidden: "Oculto",
+    launcherHint: "Abra o SocialDL pelo menu do gerenciador de userscripts ou pressione Alt+Shift+D.",
     settingsOverlayCorner: "Posição do Botão Sobre Vídeos",
     settingsOverlaySize: "Tamanho do Botão Flutuante",
     overlaySizeAuto: "Automático (Compacto em mídias menores)",

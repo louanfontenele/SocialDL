@@ -22,6 +22,8 @@ declare const GM_xmlhttpRequest: ((details: GmXhrDetails) => { abort?: () => voi
 declare const GM_getValue: (<T>(key: string, defaultValue?: T) => T) | undefined;
 declare const GM_setValue: ((key: string, value: unknown) => void) | undefined;
 declare const GM_deleteValue: ((key: string) => void) | undefined;
+declare const GM_registerMenuCommand: ((caption: string, callback: () => void) => number | string) | undefined;
+declare const GM_unregisterMenuCommand: ((id: number | string) => void) | undefined;
 declare const GM_notification:
   | ((details: { text: string; title?: string; timeout?: number }) => void)
   | undefined;
@@ -32,6 +34,8 @@ declare const GM:
       getValue?: <T>(key: string, defaultValue?: T) => Promise<T>;
       setValue?: (key: string, value: unknown) => Promise<void>;
       deleteValue?: (key: string) => Promise<void>;
+      registerMenuCommand?: (caption: string, callback: () => void) => number | string | Promise<number | string>;
+      unregisterMenuCommand?: (id: number | string) => void | Promise<void>;
       notification?: (details: { text: string; title?: string; timeout?: number }) => void;
     }
   | undefined;
@@ -187,4 +191,25 @@ export function gmNotify(title: string, text: string): void {
   } catch {
     // Silent fallback when notifications permission is disabled
   }
+}
+
+/** Keep the workspace reachable even when the launcher is hidden. */
+export function gmRegisterMenu(caption: string, callback: () => void): () => void {
+  let disposed = false;
+  let cleanup = () => {};
+  try {
+    if (typeof GM_registerMenuCommand === "function") {
+      const id = GM_registerMenuCommand(caption, callback);
+      cleanup = () => { if (typeof GM_unregisterMenuCommand === "function") GM_unregisterMenuCommand(id); };
+    } else if (typeof GM !== "undefined" && typeof GM.registerMenuCommand === "function") {
+      const manager = GM;
+      void Promise.resolve(GM.registerMenuCommand(caption, callback)).then((id) => {
+        cleanup = () => { void manager.unregisterMenuCommand?.(id); };
+        if (disposed) cleanup();
+      }).catch(() => {});
+    }
+  } catch {
+    // Keyboard shortcut remains available.
+  }
+  return () => { disposed = true; cleanup(); };
 }

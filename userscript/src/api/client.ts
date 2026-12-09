@@ -19,6 +19,8 @@ const STORAGE_LANG_KEY = "socialdl_ui_lang_v1";
 const STORAGE_CORNER_KEY = "socialdl_overlay_corner_v1";
 const STORAGE_OVERLAY_SIZE_KEY = "socialdl_overlay_size_v1";
 const STORAGE_DOCK_TOP_KEY = "socialdl_dock_top_px_v1";
+const STORAGE_LAUNCHER_KEY = "socialdl_launcher_v1";
+export type LauncherPref = "compact" | "hidden";
 
 export type OverlayCornerPref = "top-right" | "top-left" | "disabled";
 export type OverlaySizePref = "auto" | "compact" | "full";
@@ -102,6 +104,14 @@ export class LocalBridgeClient {
     await gmSet(STORAGE_DOCK_TOP_KEY, Math.max(16, Math.min(2000, Math.round(topPx))));
   }
 
+  async getStoredLauncher(): Promise<LauncherPref> {
+    return gmGet<LauncherPref>(STORAGE_LAUNCHER_KEY, "compact");
+  }
+
+  async setStoredLauncher(value: LauncherPref): Promise<void> {
+    await gmSet(STORAGE_LAUNCHER_KEY, value);
+  }
+
   private baseUrl(): string {
     return `http://127.0.0.1:${this.port}`;
   }
@@ -114,6 +124,7 @@ export class LocalBridgeClient {
     timeoutMs = 60_000,
   ): Promise<T> {
     const headers: Record<string, string> = {};
+    const requestToken = this.token;
     if (authenticated) {
       if (!this.token) {
         throw new BridgeApiError(401, {
@@ -137,9 +148,13 @@ export class LocalBridgeClient {
     });
 
     if (!resp.ok) {
-      if (resp.status === 401) {
-        this.token = null;
-        await gmDelete(STORAGE_TOKEN_KEY);
+      if (resp.status === 401 && authenticated && this.token === requestToken) {
+        const storedToken = await gmGet<string | null>(STORAGE_TOKEN_KEY, null);
+        if (this.token === requestToken) {
+          this.token = storedToken !== requestToken ? storedToken : null;
+          this.inspectCache.clear();
+          if (storedToken === requestToken) await gmDelete(STORAGE_TOKEN_KEY);
+        }
       }
       try {
         const parsed = resp.json<{ error: ErrorExplanation }>();

@@ -61,6 +61,10 @@ const USERSCRIPT_HEADER = `// ==UserScript==
 // @grant        GM.deleteValue
 // @grant        GM_notification
 // @grant        GM.notification
+// @grant        GM_registerMenuCommand
+// @grant        GM_unregisterMenuCommand
+// @grant        GM.registerMenuCommand
+// @grant        GM.unregisterMenuCommand
 // @run-at       document-idle
 // @noframes
 // ==/UserScript==

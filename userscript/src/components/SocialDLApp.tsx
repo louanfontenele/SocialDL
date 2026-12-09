@@ -5,7 +5,6 @@ import {
   Download,
   FileDown,
   FolderOpen,
-  GripVertical,
   History,
   KeyRound,
   Layers,
@@ -27,6 +26,7 @@ import {
   BridgeApiError,
   type LocalBridgeClient,
   type OverlayCornerPref,
+  type LauncherPref,
   type OverlaySizePref,
 } from "../api/client";
 import {
@@ -43,7 +43,7 @@ import {
   defaultDownloadPreferences,
 } from "../api/types";
 import { formatBytes, formatSpeed } from "../core/formatters";
-import { gmNotify } from "../core/gm";
+import { gmNotify, gmRegisterMenu } from "../core/gm";
 import { TRANSLATIONS, type SupportedLocale } from "../i18n/translations";
 import {
   resolveCurrentPageMediaUrl,
@@ -78,7 +78,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const [locale, setLocale] = useState<SupportedLocale>("en-US");
   const [overlayCorner, setOverlayCorner] = useState<OverlayCornerPref>("top-right");
   const [overlaySize, setOverlaySize] = useState<OverlaySizePref>("auto");
-  const [dockTop, setDockTop] = useState<number>(84);
+  const [launcher, setLauncher] = useState<LauncherPref>("compact");
   const t = TRANSLATIONS[locale];
 
   const [connState, setConnState] = useState<BridgeConnectionState>("checking");
@@ -122,8 +122,8 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const sseConnectedRef = useRef(false);
   const refreshInFlightRef = useRef(false);
   const lastAutoProbeRef = useRef(0);
-  const dockDragRef = useRef<{ startY: number; origTop: number } | null>(null);
-  const dockTopRef = useRef<number>(84);
+  const tasksRef = useRef<DownloadTask[]>([]);
+  const [visible, setVisible] = useState(() => !document.hidden);
 
   // Sync system dark mode listener
   useEffect(() => {
@@ -140,6 +140,8 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     try {
       const health = await client.checkHealth();
       if (!health.online) {
+        client.stopSse();
+        sseConnectedRef.current = false;
         setConnState("offline");
         return;
       }
@@ -214,108 +216,96 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   useEffect(() => {
     void (async () => {
       await client.init();
-      const [savedTheme, savedLang, savedCorner, savedSize, savedDockTop] = await Promise.all([
+      const [savedTheme, savedLang, savedCorner, savedSize, savedLauncher] = await Promise.all([
         client.getStoredTheme(),
         client.getStoredLocale(),
         client.getStoredOverlayCorner(),
         client.getStoredOverlaySize(),
-        client.getStoredDockTop(),
+        client.getStoredLauncher(),
       ]);
       setThemePref(savedTheme);
       setLocale(savedLang);
       setOverlayCorner(savedCorner);
       setOverlaySize(savedSize);
-      setDockTop(Math.max(16, Math.min(window.innerHeight - 64, savedDockTop)));
+      setLauncher(savedLauncher);
       await refreshBridgeData();
     })();
     return () => client.stopSse();
   }, [client, refreshBridgeData]);
 
-  // Auto-reconnect probe ONLY while Bridge is offline or unpaired (zero background focus traffic once paired)
+  // Hidden tabs perform no automatic polling. Reconcile when returning to a tab.
   useEffect(() => {
-    if (connState === "online_paired") {
-      return;
-    }
+    const onVisibility = () => setVisible(!document.hidden);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
 
+  useEffect(() => {
+    if (!visible) return;
     const throttledProbe = () => {
       const now = Date.now();
-      if (now - lastAutoProbeRef.current < 3000) return;
+      if (document.hidden || now - lastAutoProbeRef.current < 3000) return;
       lastAutoProbeRef.current = now;
       void refreshBridgeData();
     };
-
     window.addEventListener("focus", throttledProbe);
-    const timer = window.setInterval(throttledProbe, 6000);
-
+    const timer = connState !== "online_paired" && drawerOpen
+      ? window.setInterval(throttledProbe, 10000)
+      : null;
     return () => {
       window.removeEventListener("focus", throttledProbe);
-      window.clearInterval(timer);
+      if (timer !== null) window.clearInterval(timer);
     };
-  }, [connState, refreshBridgeData]);
+  }, [connState, drawerOpen, visible, refreshBridgeData]);
 
   useEffect(() => {
-    dockTopRef.current = dockTop;
-  }, [dockTop]);
+    tasksRef.current = tasks;
+  }, [tasks]);
 
-  // Vertical drag support for the right-edge launcher dock
   useEffect(() => {
-    const onPointerMove = (e: PointerEvent) => {
-      if (!dockDragRef.current) return;
-      const next = Math.max(
-        16,
-        Math.min(
-          window.innerHeight - 56,
-          dockDragRef.current.origTop + (e.clientY - dockDragRef.current.startY),
-        ),
-      );
-      dockTopRef.current = next;
-      setDockTop(next);
+    if (drawerOpen && visible) void refreshBridgeData();
+  }, [drawerOpen, visible, refreshBridgeData]);
+
+  const hasActiveTasks = tasks.some(
+    (x) => !["completed", "failed", "cancelled", "interrupted"].includes(x.state),
+  );
+
+  // Sequential polling: never overlap requests or reset timers on each progress update.
+  useEffect(() => {
+    if (!visible || connState !== "online_paired" || (!drawerOpen && !hasActiveTasks)) return;
+    let disposed = false;
+    let timer: number | undefined;
+    const poll = async () => {
+      try {
+        const latest = await client.listDownloads();
+        if (disposed) return;
+        const previous = new Map(tasksRef.current.map((task) => [task.id, task.state]));
+        const completed = latest.filter((task) =>
+          task.state === "completed" && previous.has(task.id) && previous.get(task.id) !== "completed",
+        );
+        tasksRef.current = latest;
+        setTasks(latest);
+        if (completed.length > 0) {
+          if (document.hasFocus()) {
+            for (const item of completed) gmNotify("SocialDL Download Complete", item.title ?? item.canonical_url);
+          }
+          void client.listHistory().then((items) => { if (!disposed) setHistory(items); }).catch(() => {});
+        }
+      } catch (error) {
+        if (!disposed) {
+          if (error instanceof BridgeApiError && error.status === 401) setConnState("online_unpaired");
+          else if (!(error instanceof BridgeApiError && error.status === 429)) setConnState("offline");
+        }
+      } finally {
+        if (!disposed) timer = window.setTimeout(poll, hasActiveTasks ? 1500 : 10000);
+      }
     };
-    const onPointerUp = () => {
-      if (!dockDragRef.current) return;
-      dockDragRef.current = null;
-      void client.setStoredDockTop(dockTopRef.current);
-    };
-    window.addEventListener("pointermove", onPointerMove, { passive: true });
-    window.addEventListener("pointerup", onPointerUp, { passive: true });
+    timer = window.setTimeout(poll, hasActiveTasks ? 1500 : 10000);
     return () => {
-      window.removeEventListener("pointermove", onPointerMove);
-      window.removeEventListener("pointerup", onPointerUp);
+      disposed = true;
+      if (timer !== undefined) window.clearTimeout(timer);
     };
-  }, [client]);
-
-  // Idle-zero adaptive polling fallback: ONLY polls when tasks are actively running AND SSE is unavailable
-  useEffect(() => {
-    const hasActiveTasks =
-      tasks.some(
-        (x) =>
-          !["completed", "failed", "cancelled", "interrupted"].includes(x.state),
-      ) || installingTool !== null;
-
-    if (!hasActiveTasks || sseConnectedRef.current || connState !== "online_paired") {
-      return;
-    }
-
-    const timer = window.setInterval(() => {
-      void client
-        .listDownloads()
-        .then((latest) => {
-          setTasks((prev) => {
-            for (const item of latest) {
-              const old = prev.find((p) => p.id === item.id);
-              if (old && old.state !== "completed" && item.state === "completed") {
-                gmNotify("SocialDL Download Complete", item.title ?? item.canonical_url);
-                void client.listHistory().then(setHistory).catch(() => {});
-              }
-            }
-            return latest;
-          });
-        })
-        .catch(() => {});
-    }, 1200);
-
-    return () => window.clearInterval(timer);
-  }, [tasks, installingTool, connState, client]);
+  }, [hasActiveTasks, drawerOpen, visible, connState, client]);
 
   const ensurePairedAndReady = useCallback(async (): Promise<boolean> => {
     // Fast path: when already paired and connected, skip redundant /health pre-flight
@@ -454,14 +444,22 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     [client, ensurePairedAndReady],
   );
 
+  const mediaActionsRef = useRef({ handleSubmitDownload, handleOpenInspector });
+  mediaActionsRef.current = { handleSubmitDownload, handleOpenInspector };
+
+  const setOverlayPosition = useCallback((next: OverlayCornerPref) => {
+    setOverlayCorner(next);
+    void client.setStoredOverlayCorner(next);
+  }, [client]);
+
   // Contextual DOM detector + SPA navigation + keyboard shortcut Alt+Shift+D
   useEffect(() => {
     const cleanupDetector = startContextualMediaDetector({
       onQuickDownload: (postUrl) => {
-        void handleSubmitDownload(postUrl, defaultDownloadPreferences("auto"));
+        void mediaActionsRef.current.handleSubmitDownload(postUrl, defaultDownloadPreferences("auto"));
       },
       onInspect: (postUrl) => {
-        void handleOpenInspector(postUrl);
+        void mediaActionsRef.current.handleOpenInspector(postUrl);
       },
       onUrlChanged: () => {
         const detected = resolveCurrentPageMediaUrl();
@@ -471,18 +469,20 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     });
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.altKey && e.shiftKey && e.code === "KeyD") {
+      if (!e.repeat && e.altKey && e.shiftKey && e.code === "KeyD") {
         e.preventDefault();
         setDrawerOpen((prev) => !prev);
       }
     };
     window.addEventListener("keydown", onKeyDown);
+    const unregisterMenu = gmRegisterMenu("Open SocialDL (Alt+Shift+D)", () => setDrawerOpen(true));
 
     return () => {
       cleanupDetector();
+      unregisterMenu();
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [handleSubmitDownload, handleOpenInspector]);
+  }, []);
 
   const activeDownloadCount = tasks.filter(
     (x) => !["completed", "failed", "cancelled", "interrupted"].includes(x.state),
@@ -627,10 +627,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       <VideoCornerOverlay
         corner={overlayCorner}
         sizePref={overlaySize}
-        onSetCorner={(next) => {
-          setOverlayCorner(next);
-          void client.setStoredOverlayCorner(next);
-        }}
+        onSetCorner={setOverlayPosition}
         connState={connState}
         onOpenPairing={() => setPairingOpen(true)}
         onQuickDownload={(url, prefs, fallbackUrl) =>
@@ -641,74 +638,26 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         t={t}
       />
 
-      {/* Sleek Top-Right Vertically-Draggable Dock Launcher (Never covers bottom-right video controls!) */}
-      <div
-        style={{
-          position: "fixed",
-          top: `${dockTop}px`,
-          right: "10px",
-          zIndex: 2147483643,
-        }}
-        className="pointer-events-auto flex items-center overflow-hidden rounded-full border border-white/18 bg-zinc-950/90 text-zinc-100 shadow-[0_6px_20px_rgba(0,0,0,0.4)] backdrop-blur-md select-none"
-      >
-        <div
-          role="presentation"
-          title="Drag vertically to reposition SocialDL dock"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            dockDragRef.current = { startY: e.clientY, origTop: dockTop };
-          }}
-          className="flex h-8 cursor-grab items-center pl-2 pr-1 text-zinc-400 hover:text-zinc-100 active:cursor-grabbing"
-        >
-          <GripVertical className="h-3.5 w-3.5" />
-        </div>
-
-        {connState === "online_unpaired" && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setPairingOpen(true);
-            }}
-            className="flex h-8 cursor-pointer items-center gap-1 bg-amber-500/20 px-2.5 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/30"
-          >
-            <KeyRound className="h-3 w-3" />
-            <span>{t.pairBridge}</span>
-          </button>
-        )}
-
+      {/* Compact launcher; always accessible from the manager menu or Alt+Shift+D. */}
+      {launcher === "compact" && !drawerOpen && (
         <button
           type="button"
+          title={`${t.appName} · Alt+Shift+D`}
+          aria-label={`${t.appName} · Alt+Shift+D`}
           onClick={(e) => {
             e.preventDefault();
             e.stopPropagation();
-            const detected = resolveCurrentPageMediaUrl();
-            if (detected) setQuickUrl(detected);
-            setDrawerOpen((prev) => !prev);
-            void refreshBridgeData();
+            setDrawerOpen(true);
           }}
-          className="flex h-8 cursor-pointer items-center gap-1.5 px-3 text-xs font-semibold text-zinc-100 transition-colors hover:bg-white/12"
+          style={{ position: "fixed", top: "84px", right: "8px", zIndex: 2147483643 }}
+          className="pointer-events-auto flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-white/20 bg-zinc-950/85 text-white opacity-55 transition-opacity hover:opacity-100 focus-visible:opacity-100 focus-visible:outline-2 focus-visible:outline-blue-400"
         >
-          <span
-            aria-hidden="true"
-            className={`inline-block h-2 w-2 rounded-full ${
-              connState === "online_paired"
-                ? "bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.75)]"
-                : connState === "online_unpaired"
-                  ? "animate-pulse bg-amber-400"
-                  : "bg-red-500"
-            }`}
-          />
-          <span>{t.appName}</span>
+          <Download className="h-4 w-4" />
           {activeDownloadCount > 0 && (
-            <span className="rounded-full bg-blue-600 px-1.5 py-0.5 font-mono text-[10px] leading-none text-white tabular-nums">
-              {activeDownloadCount}
-            </span>
+            <span className="absolute -right-1 -top-1 rounded-full bg-blue-600 px-1 text-[10px] text-white">{activeDownloadCount}</span>
           )}
         </button>
-      </div>
+      )}
 
       {/* Main Slide-Over Workspace Drawer (100% Shadow-DOM Native Click & Keyboard Safe) */}
       <SdlDrawer
@@ -1562,6 +1511,19 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
                   </select>
                 </label>
               </div>
+
+              <label className="flex flex-col gap-1">
+                <span className="text-muted">{t.settingsLauncher}</span>
+                <select value={launcher} onChange={(e) => {
+                  const next = e.target.value as LauncherPref;
+                  setLauncher(next);
+                  void client.setStoredLauncher(next);
+                }} className="rounded-lg border border-border bg-surface-secondary px-2 py-1.5 text-foreground">
+                  <option value="compact">{t.launcherCompact}</option>
+                  <option value="hidden">{t.launcherHidden}</option>
+                </select>
+                <span className="text-muted">{t.launcherHint}</span>
+              </label>
 
               {settings && (
                 <>
