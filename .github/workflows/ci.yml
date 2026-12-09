@@ -96,3 +96,43 @@ jobs:
           head -n 1 dist/SocialDL.user.js | grep -q "// ==UserScript=="
           ! grep -q "@connect.*\*" dist/SocialDL.user.js
           ! grep -q "@match.*\*://\*/\*" dist/SocialDL.user.js
+      - name: Upload validated Userscript
+        uses: actions/upload-artifact@v4
+        with:
+          name: SocialDL-userscript
+          path: userscript/dist/SocialDL.user.js
+          if-no-files-found: error
+
+  sync-userscript:
+    name: Sync validated Userscript to main
+    needs: [rust-quality, rust-native-tests, linux-musl-build-and-test, security-audit, userscript-ci]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: SocialDL-userscript
+          path: userscript/dist
+      - name: Commit verified bundle only if main still matches tested commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin main
+          if [ "$(git rev-parse origin/main)" != "$GITHUB_SHA" ]; then
+            echo "Newer main commit exists; refusing to overwrite its bundle."
+            exit 0
+          fi
+          git add -- userscript/dist/SocialDL.user.js
+          if git diff --cached --quiet; then
+            echo "Bundle already up to date."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "build(userscript): sync validated standalone bundle"
+          git push origin HEAD:main
