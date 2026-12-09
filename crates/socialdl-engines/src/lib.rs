@@ -341,9 +341,18 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
 
         let f_idx = args.iter().position(|a| a == "-f").expect("-f flag");
         let f_val = &args[f_idx + 1];
-        assert!(f_val.contains("height<=736"), "Must cap landscape height: {f_val}");
-        assert!(f_val.contains("width<=736"), "Must cap portrait width: {f_val}");
-        assert!(f_val.contains("[fps<=60]"), "Must apply max_fps filter: {f_val}");
+        assert!(
+            f_val.contains("height<=736"),
+            "Must cap landscape height: {f_val}"
+        );
+        assert!(
+            f_val.contains("width<=736"),
+            "Must cap portrait width: {f_val}"
+        );
+        assert!(
+            f_val.contains("[fps<=60]"),
+            "Must apply max_fps filter: {f_val}"
+        );
 
         let s_idx = args.iter().position(|a| a == "-S").expect("-S flag");
         let s_val = &args[s_idx + 1];
