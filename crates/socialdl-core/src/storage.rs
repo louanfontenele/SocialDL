@@ -682,3 +682,15 @@ fn normalize_pairing_code(raw: &str) -> String {
         .map(|c| c.to_ascii_uppercase())
         .collect()
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn bundled_sqlite_is_patched_for_rustsec_2026_0459() {
+        assert!(
+            rusqlite::version_number() >= 3_054_000,
+            "SQLite 3.54.0 or newer is required; found {}",
+            rusqlite::version()
+        );
+    }
+}

@@ -18,7 +18,7 @@ In accordance with SocialDL's honesty-first engineering policy, every operating 
 | :--- | :--- | :--- | :--- | :--- |
 | **Windows 10 / 11 / Server 2019+** | `x86_64-pc-windows-msvc` | **Officially Supported & Tested** | Windows 10 (1903+) | Natively tested with `yt-dlp`, `ffmpeg`, `ffprobe`, and portable `gallery-dl`. |
 | **Windows 11 ARM** | `aarch64-pc-windows-msvc` | **Compiled (CI Verified)** | Windows 11 ARM64 | Release artifact built in CI; native `yt-dlp_arm64.exe`, `deno`, and `BtbN` `winarm64` FFmpeg supported. |
-| **Windows 7 / 8.1 / 32-bit x86** | `i686-pc-windows-msvc` | **Unsupported** | N/A | Modern Rust (`1.85+`) and TLS stacks target Windows 10+ for security compliance. |
+| **Windows 7 / 8.1 / 32-bit x86** | `i686-pc-windows-msvc` | **Unsupported** | N/A | Modern Rust (`1.89+`) and TLS stacks target Windows 10+ for security compliance. |
 | **Ubuntu / Debian / Mint / Pop!_OS / Zorin / elementary / Kali / MX** | `x86_64-unknown-linux-gnu` & `musl` | **Officially Supported & Tested (CI)** | glibc 2.31+ (or any kernel 4.19+ via MUSL) | Static `musl` binary eliminates `glibc` version mismatches across older Debian/LTS releases. |
 | **Ubuntu / Debian / Raspberry Pi OS (64-bit)** | `aarch64-unknown-linux-gnu` & `musl` | **Compiled (CI Verified)** | Kernel 5.4+ | Static `musl` and `gnu` ARM64 artifacts built in CI. |
 | **Arch / Manjaro / EndeavourOS / CachyOS / Garuda** | `x86_64-unknown-linux-gnu` | **Compatible (AUR PKGBUILD Provided)** | Rolling | `packaging/linux/aur/PKGBUILD` provided; works headless or with XDG autostart. |

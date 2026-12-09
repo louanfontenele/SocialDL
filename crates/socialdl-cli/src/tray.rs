@@ -698,7 +698,11 @@ fn run_windows_tray_daemon(
         false,
         None,
     );
-    let pair_item = MenuItem::new(escape_tray_label("Generate & Copy Pairing Code"), true, None);
+    let pair_item = MenuItem::new(
+        escape_tray_label("Generate & Copy Pairing Code"),
+        true,
+        None,
+    );
     let open_dir_item = MenuItem::new("Open Downloads Folder", true, None);
 
     // Dependencies submenu showing yt-dlp, ffmpeg, ffprobe, gallery-dl, and deno with live install/update actions
@@ -1322,7 +1326,10 @@ mod tests {
     fn test_tray_dependency_menu_labels_and_order() {
         let init = initial_dep_snapshots();
         let names: Vec<&str> = init.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, vec!["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"]);
+        assert_eq!(
+            names,
+            vec!["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"]
+        );
         assert_eq!(format_dep_menu_label(&init[0]), "yt-dlp: Checking...");
 
         let outdated = TrayDepSnapshot {

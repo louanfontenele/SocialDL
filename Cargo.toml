@@ -10,7 +10,7 @@ members = [
 [workspace.package]
 version = "0.4.9"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.89"
 license = "MIT"
 authors = ["Louan Fontenele"]
 repository = "https://github.com/louanfontenele/SocialDL"
@@ -30,7 +30,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 thiserror = "2.0"
 url = "2.5"
 directories = "6.0"
-rusqlite = { version = "0.33", features = ["bundled"] }
+rusqlite = { version = "0.41.1", default-features = false, features = ["bundled", "cache"] }
 uuid = { version = "1.13", features = ["v4", "serde"] }
 sha2 = "0.10"
 rand = "0.8"
