@@ -1359,7 +1359,10 @@ mod version_tests {
             extract_clean_version("yt-dlp", "2026.12.09").as_deref(),
             Some("2026.12.09")
         );
-        assert_eq!(extract_clean_version("yt-dlp", "WARNING: missing runtime"), None);
+        assert_eq!(
+            extract_clean_version("yt-dlp", "WARNING: missing runtime"),
+            None
+        );
         assert_eq!(
             extract_clean_version("ffmpeg", "ffmpeg version N-123-gabcdef").as_deref(),
             Some("N-123-gabcdef")

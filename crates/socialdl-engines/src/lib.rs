@@ -401,7 +401,10 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
 
         let opts = extract_quality_options(&formats);
         let labels: Vec<&str> = opts.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, vec!["4320p60", "2160p60", "1080p60", "720p", "480p"]);
+        assert_eq!(
+            labels,
+            vec!["4320p60", "2160p60", "1080p60", "720p", "480p"]
+        );
         assert_eq!(opts[0].badge.as_deref(), Some("8K"));
         assert_eq!(opts[1].badge.as_deref(), Some("4K"));
         assert_eq!(opts[2].badge.as_deref(), Some("Full HD"));
