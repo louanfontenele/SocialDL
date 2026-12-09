@@ -95,6 +95,7 @@ export interface TranslationDictionary {
   overlayAudioOnly: string;
   overlayInspectUrls: string;
   overlaySwitchCorner: string;
+  overlayHideOnMedia: string;
   settingsOverlayCorner: string;
   cornerTopRight: string;
   cornerTopLeft: string;
@@ -201,6 +202,7 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayAudioOnly: "Audio only",
     overlayInspectUrls: "Inspect streams & direct URLs",
     overlaySwitchCorner: "Move button to opposite corner",
+    overlayHideOnMedia: "Hide button on this media",
     settingsOverlayCorner: "Video Corner Overlay Position",
     cornerTopRight: "Top-Right Corner",
     cornerTopLeft: "Top-Left Corner",
@@ -305,6 +307,7 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayAudioOnly: "Somente áudio",
     overlayInspectUrls: "Inspecionar streams e URLs diretas",
     overlaySwitchCorner: "Mover botão para o outro canto",
+    overlayHideOnMedia: "Ocultar botão nesta mídia",
     settingsOverlayCorner: "Posição do Botão Sobre Vídeos",
     cornerTopRight: "Canto Superior Direito",
     cornerTopLeft: "Canto Superior Esquerdo",

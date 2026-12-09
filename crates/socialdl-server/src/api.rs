@@ -418,9 +418,48 @@ async fn post_media_inspect(
         Ok(v) => v,
         Err(e) => return error_to_response(e),
     };
+
+    const INSPECT_TTL: Duration = Duration::from_secs(300);
+    let cache_key = validated.canonical.clone();
+
+    // Fast path: serve fresh cached inspection immediately (<1ms)
+    if let Some((ts, cached)) = state.inspect_cache.read().await.get(&cache_key)
+        && ts.elapsed() < INSPECT_TTL
+    {
+        return Json(cached.clone()).into_response();
+    }
+
+    // Per-URL mutex deduplicates concurrent dropdown + modal inspection calls for the same post
+    let url_lock = {
+        let mut locks = state.inspect_locks.write().await;
+        if locks.len() > 64 {
+            locks.retain(|_, v| Arc::strong_count(v) > 1);
+        }
+        Arc::clone(
+            locks
+                .entry(cache_key.clone())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    };
+    let _guard = url_lock.lock().await;
+
+    // Re-check cache after acquiring per-URL lock in case an in-flight call just populated it
+    if let Some((ts, cached)) = state.inspect_cache.read().await.get(&cache_key)
+        && ts.elapsed() < INSPECT_TTL
+    {
+        return Json(cached.clone()).into_response();
+    }
+
     let cfg = state.config.read().await.clone();
     match state.router.inspect(&validated, &cfg).await {
-        Ok(inspection) => Json(inspection).into_response(),
+        Ok(inspection) => {
+            let mut cache = state.inspect_cache.write().await;
+            if cache.len() >= 64 {
+                cache.retain(|_, (ts, _)| ts.elapsed() < INSPECT_TTL);
+            }
+            cache.insert(cache_key, (std::time::Instant::now(), inspection.clone()));
+            Json(inspection).into_response()
+        }
         Err(e) => error_to_response(e),
     }
 }

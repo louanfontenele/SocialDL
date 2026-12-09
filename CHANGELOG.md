@@ -4,6 +4,18 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.6] - 2026-12-09
+
+### Fixed
+- **Slow / Looping Quality Detection on X/Twitter & Other Feeds**: Fixed `VideoCornerOverlay` `useEffect` depending on the full `target` object and an unmemoized `onFetchInspection` prop (which aborted and respawned `POST /api/v1/media/inspect` on every hover/scroll re-render); added in-flight request deduplication and 5-minute TTL inspection caching in both the Userscript (`LocalBridgeClient`) and Rust Bridge (`AppState::inspect_cache` + per-URL mutex).
+- **60-Second Dependency Discovery Cache & Async Non-Blocking Scan**: Cached `DependencyManager::discover_one` results for 60s (invalidated on install/update) and moved blocking WinGet/PATH directory enumeration to `tokio::task::spawn_blocking`, eliminating repeated disk scans on every inspect call.
+- **False `[ERR_BRIDGE_OFFLINE]` While Bridge Is Connected**: Removed redundant 2.5s `/api/v1/health` pre-flight check when already `online_paired`, cleared stale `ERR_BRIDGE_OFFLINE` banners on reconnect, added a fast healthcheck retry (5s timeout), and separated `ERR_INSPECT_TIMEOUT` from offline errors.
+
+## [0.4.5] - 2026-12-09
+
+### Improved
+- **In-Frame Video Corner Overlay & Adaptive Compact Mode**: Anchored the floating download pill cleanly inside the top-right/top-left corner of the video/media frame (never floating outside over tweet or post text above), and added an automatic compact split button (`[ icon | ▾ ]`) for smaller videos and media containers (`width < 420px` or `height < 240px`) with `useLayoutEffect` right-edge alignment.
+
 ## [0.4.4] - 2026-12-09
 
 ### Added

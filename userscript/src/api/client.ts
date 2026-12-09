@@ -32,10 +32,14 @@ export class BridgeApiError extends Error {
   }
 }
 
+const INSPECT_CACHE_TTL_MS = 5 * 60_000;
+
 export class LocalBridgeClient {
   private port = 9847;
   private token: string | null = null;
   private sseAbort: AbortController | null = null;
+  private inspectCache = new Map<string, { ts: number; data: MediaInspection }>();
+  private inspectInFlight = new Map<string, Promise<MediaInspection>>();
 
   async init(): Promise<void> {
     this.port = await gmGet<number>(STORAGE_PORT_KEY, 9847);
@@ -153,20 +157,25 @@ export class LocalBridgeClient {
     version?: string;
     protocolVersion?: string;
   }> {
-    try {
-      const data = await this.request<{
-        status: string;
-        bridge_version: string;
-        protocol_version: string;
-      }>("GET", "/api/v1/health", undefined, false, 2500);
-      return {
-        online: data.status === "ok",
-        version: data.bridge_version,
-        protocolVersion: data.protocol_version,
-      };
-    } catch {
-      return { online: false };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const data = await this.request<{
+          status: string;
+          bridge_version: string;
+          protocol_version: string;
+        }>("GET", "/api/v1/health", undefined, false, 5000);
+        return {
+          online: data.status === "ok",
+          version: data.bridge_version,
+          protocolVersion: data.protocol_version,
+        };
+      } catch {
+        if (attempt === 0) {
+          await new Promise((r) => window.setTimeout(r, 250));
+        }
+      }
     }
+    return { online: false };
   }
 
   async pair(code: string): Promise<void> {
@@ -225,7 +234,38 @@ export class LocalBridgeClient {
   }
 
   async inspectMedia(url: string): Promise<MediaInspection> {
-    return this.request("POST", "/api/v1/media/inspect", { url }, true, 50_000);
+    const key = url.trim();
+    const cached = this.inspectCache.get(key);
+    if (cached && Date.now() - cached.ts < INSPECT_CACHE_TTL_MS) {
+      return cached.data;
+    }
+
+    const pending = this.inspectInFlight.get(key);
+    if (pending) {
+      return pending;
+    }
+
+    const promise = this.request<MediaInspection>(
+      "POST",
+      "/api/v1/media/inspect",
+      { url: key },
+      true,
+      55_000,
+    )
+      .then((data) => {
+        if (this.inspectCache.size >= 50) {
+          const oldestKey = this.inspectCache.keys().next().value;
+          if (oldestKey) this.inspectCache.delete(oldestKey);
+        }
+        this.inspectCache.set(key, { ts: Date.now(), data });
+        return data;
+      })
+      .finally(() => {
+        this.inspectInFlight.delete(key);
+      });
+
+    this.inspectInFlight.set(key, promise);
+    return promise;
   }
 
   async createDownload(payload: {
@@ -391,7 +431,7 @@ export class LocalBridgeClient {
         method: "GET",
         headers: {
           Authorization: `Bearer ${this.token}`,
-          "X-SocialDL-Client": "userscript/0.4.4",
+          "X-SocialDL-Client": "userscript/0.4.6",
         },
         signal: controller.signal,
       });

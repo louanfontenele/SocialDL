@@ -9,7 +9,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Mutex;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use tokio::process::Command;
 
 pub const MANAGED_TOOLS: &[&str] = &["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"];
@@ -46,10 +46,13 @@ struct GithubAsset {
     digest: Option<String>,
 }
 
+const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+
 pub struct DependencyManager {
     dirs: AppDirectories,
     http: Client,
     version_cache: Mutex<HashMap<String, Option<String>>>,
+    discovery_cache: Mutex<HashMap<String, (Instant, DependencyInfo)>>,
 }
 
 impl DependencyManager {
@@ -65,7 +68,14 @@ impl DependencyManager {
             dirs,
             http,
             version_cache: Mutex::new(HashMap::new()),
+            discovery_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    pub fn invalidate_discovery_cache(&self) {
+        if let Ok(mut guard) = self.discovery_cache.lock() {
+            guard.clear();
+        }
     }
 
     pub fn active_tools_dir(&self) -> &Path {
@@ -134,57 +144,79 @@ impl DependencyManager {
         required: bool,
         custom_path: Option<&str>,
     ) -> DependencyInfo {
-        let bin_names = platform_binary_filenames(name);
-        let mut raw_candidates: Vec<(PathBuf, DependencySource)> = Vec::new();
-        let mut seen = HashSet::new();
-
-        // 1. Custom path configured by user
-        if let Some(custom) = custom_path
-            && !custom.trim().is_empty()
+        let cache_key = format!("{}|{}", name, custom_path.unwrap_or("").trim());
+        if let Ok(guard) = self.discovery_cache.lock()
+            && let Some((ts, cached)) = guard.get(&cache_key)
+            && ts.elapsed() < DISCOVERY_CACHE_TTL
         {
-            let p = PathBuf::from(custom.trim());
-            if p.is_file() && seen.insert(normalize_dedup_key(&p)) {
-                raw_candidates.push((p, DependencySource::CustomUserPath));
-            }
+            let mut info = cached.clone();
+            info.required = required;
+            return info;
         }
 
-        // 2. System PATH
-        if let Some(path_var) = std::env::var_os("PATH") {
-            for dir in std::env::split_paths(&path_var) {
-                for bin in &bin_names {
-                    let candidate = dir.join(bin);
-                    if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
-                        raw_candidates.push((candidate, DependencySource::SystemPath));
+        let name_owned = name.to_string();
+        let custom_owned = custom_path.map(|s| s.trim().to_string());
+        let portable_dir = self.dirs.portable_tools_dir.clone();
+        let managed_dir = self.dirs.managed_tools_dir.clone();
+
+        // Offload blocking filesystem/WinGet directory enumeration off Tokio async worker threads
+        let raw_candidates = tokio::task::spawn_blocking(move || {
+            let bin_names = platform_binary_filenames(&name_owned);
+            let mut candidates: Vec<(PathBuf, DependencySource)> = Vec::new();
+            let mut seen = HashSet::new();
+
+            // 1. Custom path configured by user
+            if let Some(ref custom) = custom_owned
+                && !custom.is_empty()
+            {
+                let p = PathBuf::from(custom);
+                if p.is_file() && seen.insert(normalize_dedup_key(&p)) {
+                    candidates.push((p, DependencySource::CustomUserPath));
+                }
+            }
+
+            // 2. System PATH
+            if let Some(path_var) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&path_var) {
+                    for bin in &bin_names {
+                        let candidate = dir.join(bin);
+                        if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                            candidates.push((candidate, DependencySource::SystemPath));
+                        }
                     }
                 }
             }
-        }
 
-        // 3. Portable SocialDL tools directory
-        for bin in &bin_names {
-            let candidate = self.dirs.portable_tools_dir.join(bin);
-            if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
-                raw_candidates.push((candidate, DependencySource::PortableDir));
-            }
-        }
-
-        // 4. Known OS installation directories
-        for dir in known_system_tool_dirs() {
+            // 3. Portable SocialDL tools directory
             for bin in &bin_names {
-                let candidate = dir.join(bin);
+                let candidate = portable_dir.join(bin);
                 if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
-                    raw_candidates.push((candidate, DependencySource::KnownSystemDir));
+                    candidates.push((candidate, DependencySource::PortableDir));
                 }
             }
-        }
 
-        // 5. SocialDL managed tools directory
-        for bin in &bin_names {
-            let candidate = self.dirs.managed_tools_dir.join(bin);
-            if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
-                raw_candidates.push((candidate, DependencySource::ManagedBySocialDl));
+            // 4. Known OS installation directories
+            for dir in known_system_tool_dirs() {
+                for bin in &bin_names {
+                    let candidate = dir.join(bin);
+                    if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                        candidates.push((candidate, DependencySource::KnownSystemDir));
+                    }
+                }
             }
-        }
+
+            // 5. SocialDL managed tools directory
+            for bin in &bin_names {
+                let candidate = managed_dir.join(bin);
+                if candidate.is_file() && seen.insert(normalize_dedup_key(&candidate)) {
+                    candidates.push((candidate, DependencySource::ManagedBySocialDl));
+                }
+            }
+
+            candidates
+        })
+        .await
+        .unwrap_or_default();
 
         let mut discovered_candidates = Vec::new();
         let mut selected: Option<(String, Option<String>, DependencySource)> = None;
@@ -233,7 +265,7 @@ impl DependencyManager {
             Some(package_manager_hint(name))
         };
 
-        DependencyInfo {
+        let info = DependencyInfo {
             name: name.to_string(),
             required,
             available,
@@ -245,7 +277,13 @@ impl DependencyManager {
             update_available: None,
             discovered_candidates,
             notes,
+        };
+
+        if let Ok(mut guard) = self.discovery_cache.lock() {
+            guard.insert(cache_key, (Instant::now(), info.clone()));
         }
+
+        info
     }
 
     /// Queries official GitHub release APIs to check for updates across dependencies.
@@ -425,6 +463,7 @@ impl DependencyManager {
             }
         };
 
+        self.invalidate_discovery_cache();
         let verified_version = self
             .probe_tool_version_cached(tool, &installed_path)
             .await

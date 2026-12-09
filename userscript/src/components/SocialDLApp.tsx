@@ -152,6 +152,9 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         client.getSettings(),
       ]);
       setConnState("online_paired");
+      setBannerError((prev) =>
+        prev?.code === "ERR_BRIDGE_OFFLINE" ? null : prev,
+      );
       setQueuePaused(caps.queue_paused);
       setDependencies(caps.dependencies);
       setUpdates(caps.updates);
@@ -311,6 +314,11 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   }, [tasks, installingTool, connState, client]);
 
   const ensurePairedAndReady = useCallback(async (): Promise<boolean> => {
+    // Fast path: when already paired and connected, skip redundant /health pre-flight
+    // so heavy local extractions never trigger a false ERR_BRIDGE_OFFLINE timeout.
+    if (connState === "online_paired" && client.hasToken()) {
+      return true;
+    }
     const health = await client.checkHealth();
     if (!health.online) {
       setConnState("offline");
@@ -331,8 +339,10 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       setPairingOpen(true);
       return false;
     }
+    setConnState("online_paired");
+    setBannerError((prev) => (prev?.code === "ERR_BRIDGE_OFFLINE" ? null : prev));
     return true;
-  }, [client]);
+  }, [client, connState]);
 
   const handleSubmitDownload = useCallback(
     async (
@@ -358,15 +368,39 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         setDrawerOpen(true);
         if (err instanceof BridgeApiError) {
           if (err.status === 401) {
+            setConnState("online_unpaired");
             setPairingOpen(true);
             return false;
           }
           setBannerError(err.explanation);
+        } else {
+          const msg = err instanceof Error ? err.message : "Could not reach local bridge";
+          const isTimeout = msg.toLowerCase().includes("timed out");
+          if (!isTimeout) {
+            setConnState("offline");
+          }
+          setBannerError({
+            code: isTimeout ? "ERR_BRIDGE_TIMEOUT" : "ERR_BRIDGE_OFFLINE",
+            message: msg,
+            component: "Local Bridge Connection",
+            possible_cause: isTimeout
+              ? "The local extractor took too long to respond."
+              : `SocialDL Rust Bridge did not respond on 127.0.0.1:${client.getPort()}.`,
+            remediation: isTimeout
+              ? "Retry in a few seconds or verify your yt-dlp version in Tools."
+              : "Verify `socialdl` is running in your System Tray, then retry.",
+            retry_recommended: true,
+          });
         }
         return false;
       }
     },
     [client, ensurePairedAndReady],
+  );
+
+  const handleFetchInspection = useCallback(
+    (url: string) => client.inspectMedia(url),
+    [client],
   );
 
   const handleOpenInspector = useCallback(
@@ -384,7 +418,30 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         setInspectOpen(false);
         setDrawerOpen(true);
         if (err instanceof BridgeApiError) {
-          setBannerError(err.explanation);
+          if (err.status === 401) {
+            setConnState("online_unpaired");
+            setPairingOpen(true);
+          } else {
+            setBannerError(err.explanation);
+          }
+        } else {
+          const msg = err instanceof Error ? err.message : "Media inspection failed";
+          const isTimeout = msg.toLowerCase().includes("timed out");
+          if (!isTimeout) {
+            setConnState("offline");
+          }
+          setBannerError({
+            code: isTimeout ? "ERR_INSPECT_TIMEOUT" : "ERR_BRIDGE_OFFLINE",
+            message: msg,
+            component: "Media Inspector",
+            possible_cause: isTimeout
+              ? "yt-dlp took longer than 55 seconds to inspect this post (common on cold PyInstaller start or rate-limited posts)."
+              : `SocialDL Rust Bridge did not respond on 127.0.0.1:${client.getPort()}.`,
+            remediation: isTimeout
+              ? "Retry inspection (cached dependencies will respond faster) or import cookies.txt in Settings for X/Twitter."
+              : "Ensure `socialdl` is running in your System Tray and retry.",
+            retry_recommended: true,
+          });
         }
       } finally {
         setInspectLoading(false);
@@ -574,7 +631,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         onQuickDownload={(url, prefs, fallbackUrl) =>
           handleSubmitDownload(url, prefs, undefined, fallbackUrl)
         }
-        onFetchInspection={(url) => client.inspectMedia(url)}
+        onFetchInspection={handleFetchInspection}
         onInspect={(url) => void handleOpenInspector(url)}
         t={t}
       />

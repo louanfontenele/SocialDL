@@ -851,7 +851,7 @@ function isInsideKnownVideoWrapper(video: HTMLVideoElement): boolean {
 }
 
 function isEligibleVideoElement(video: HTMLVideoElement, rect: DOMRect): boolean {
-  if (!isUsableMediaRect(rect, 150, 110)) return false;
+  if (!isUsableMediaRect(rect, 120, 90)) return false;
   const style = window.getComputedStyle(video);
   if (style.display === "none" || style.visibility === "hidden") return false;
   const opacity = Number(style.opacity || "1");

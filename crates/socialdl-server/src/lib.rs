@@ -9,7 +9,9 @@ use crate::security_mw::SlidingRateLimiter;
 use crate::system::SingleInstanceGuard;
 use socialdl_core::config::{AppConfig, AppDirectories};
 use socialdl_core::error::SocialDlError;
-use socialdl_core::models::BridgeEvent;
+use socialdl_core::models::{BridgeEvent, MediaInspection};
+use std::collections::HashMap;
+use std::time::Instant;
 use socialdl_core::security::ensure_loopback_bind;
 use socialdl_core::storage::Storage;
 use socialdl_engines::EngineRouter;
@@ -28,6 +30,8 @@ pub struct AppState {
     pub queue: Arc<QueueManager>,
     pub rate_limiter: SlidingRateLimiter,
     pub cached_updates: RwLock<Vec<UpdateCheckSummary>>,
+    pub inspect_cache: RwLock<HashMap<String, (Instant, MediaInspection)>>,
+    pub inspect_locks: RwLock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     pub listen_port: u16,
     pub shutdown_tx: watch::Sender<bool>,
 }
@@ -63,6 +67,8 @@ impl AppState {
             queue,
             rate_limiter: SlidingRateLimiter::new(),
             cached_updates: RwLock::new(Vec::new()),
+            inspect_cache: RwLock::new(HashMap::new()),
+            inspect_locks: RwLock::new(HashMap::new()),
             listen_port,
             shutdown_tx,
         });

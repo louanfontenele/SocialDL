@@ -107,6 +107,9 @@ pub fn build_inspect_args(
         "--no-exec".to_string(),
         "--no-warnings".to_string(),
         "--no-playlist".to_string(),
+        "--skip-download".to_string(),
+        "--socket-timeout".to_string(),
+        "15".to_string(),
         "--dump-single-json".to_string(),
     ];
 
