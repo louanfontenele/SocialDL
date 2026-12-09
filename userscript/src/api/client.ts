@@ -431,7 +431,7 @@ export class LocalBridgeClient {
         method: "GET",
         headers: {
           Authorization: `Bearer ${this.token}`,
-          "X-SocialDL-Client": "userscript/0.4.6",
+          "X-SocialDL-Client": "userscript/0.4.7",
         },
         signal: controller.signal,
       });

@@ -402,4 +402,52 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
         assert_eq!(sq_opts.len(), 1);
         assert_eq!(sq_opts[0].label, "640x640");
     }
+
+    #[tokio::test]
+    async fn test_persistent_disk_version_cache_reused_across_managers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirectories {
+            portable: true,
+            config_dir: tmp.path().join("cfg"),
+            data_dir: tmp.path().join("data"),
+            temp_dir: tmp.path().join("tmp"),
+            managed_tools_dir: tmp.path().join("tools"),
+            portable_tools_dir: tmp.path().join("ptools"),
+        };
+        std::fs::create_dir_all(&dirs.data_dir).unwrap();
+        std::fs::create_dir_all(&dirs.managed_tools_dir).unwrap();
+
+        let fake_bin = dirs.managed_tools_dir.join("yt-dlp.exe");
+        std::fs::write(&fake_bin, b"not-a-real-binary").unwrap();
+
+        let meta = std::fs::metadata(&fake_bin).unwrap();
+        let mtime = meta
+            .modified()
+            .unwrap()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let canon = std::fs::canonicalize(&fake_bin).unwrap_or_else(|_| fake_bin.clone());
+        let raw = canon.to_string_lossy();
+        let clean = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
+        let norm = if cfg!(windows) {
+            clean.to_ascii_lowercase()
+        } else {
+            clean.to_string()
+        };
+        let key = format!("yt-dlp|{}|{}|{}", norm, meta.len(), mtime);
+
+        let mut cache_map = std::collections::HashMap::new();
+        cache_map.insert(key, "2026.12.09".to_string());
+        std::fs::write(
+            dirs.data_dir.join("tool-versions-cache.json"),
+            serde_json::to_string(&cache_map).unwrap(),
+        )
+        .unwrap();
+
+        // New DependencyManager must resolve the cached version immediately without spawning the binary
+        let mgr = crate::deps::DependencyManager::new(dirs).unwrap();
+        let ver = mgr.probe_tool_version_cached("yt-dlp", &fake_bin).await;
+        assert_eq!(ver.as_deref(), Some("2026.12.09"));
+    }
 }

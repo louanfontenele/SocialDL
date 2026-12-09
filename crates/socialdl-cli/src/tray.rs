@@ -127,23 +127,13 @@ fn mark_tool_busy(snaps: &mut [TrayDepSnapshot], tool: &str, stage: &str) {
 async fn execute_dep_action<F>(
     dirs: &AppDirectories,
     fallback_cfg: &AppConfig,
+    deps_mgr: &DependencyManager,
     action: TrayDepAction,
     mut on_snapshot: F,
 ) where
     F: FnMut(Vec<TrayDepSnapshot>) + Send,
 {
     let cfg = AppConfig::load_or_create(dirs).unwrap_or_else(|_| fallback_cfg.clone());
-    let deps_mgr = match DependencyManager::new(dirs.clone()) {
-        Ok(m) => m,
-        Err(err) => {
-            let exp = err.explain();
-            notify_tray_message(
-                "SocialDL Dependencies",
-                &format!("{}\n\nHow to fix: {}", exp.message, exp.remediation),
-            );
-            return;
-        }
-    };
 
     match action {
         TrayDepAction::Discover => {
@@ -782,6 +772,7 @@ fn run_windows_tray_daemon(
 
     let (dep_ui_tx, dep_ui_rx) = std::sync::mpsc::channel::<TrayDepUiUpdate>();
     let dep_busy = Arc::new(AtomicBool::new(false));
+    let deps_mgr_shared = Arc::new(DependencyManager::new(dirs.clone())?);
 
     let spawn_dep_job = |action: TrayDepAction| {
         if dep_busy.swap(true, Ordering::SeqCst) {
@@ -791,6 +782,7 @@ fn run_windows_tray_daemon(
         let busy_flag = Arc::clone(&dep_busy);
         let dirs_job = dirs.clone();
         let cfg_job = config.clone();
+        let mgr_job = Arc::clone(&deps_mgr_shared);
         let _ = ui_tx.send(TrayDepUiUpdate::Busy(true));
         unsafe {
             let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
@@ -804,12 +796,18 @@ fn run_windows_tray_daemon(
                     .build()
                 {
                     let tx_prog = ui_tx.clone();
-                    rt.block_on(execute_dep_action(&dirs_job, &cfg_job, action, move |snaps| {
-                        let _ = tx_prog.send(TrayDepUiUpdate::Snapshots(snaps));
-                        unsafe {
-                            let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
-                        }
-                    }));
+                    rt.block_on(execute_dep_action(
+                        &dirs_job,
+                        &cfg_job,
+                        &mgr_job,
+                        action,
+                        move |snaps| {
+                            let _ = tx_prog.send(TrayDepUiUpdate::Snapshots(snaps));
+                            unsafe {
+                                let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
+                            }
+                        },
+                    ));
                 }
                 busy_flag.store(false, Ordering::SeqCst);
                 let _ = ui_tx.send(TrayDepUiUpdate::Busy(false));
@@ -942,14 +940,17 @@ fn run_macos_tray_daemon(
     let port = config.network.port;
     let dl_dir = config.paths.download_dir.clone();
 
-    // Perform initial dependency discovery before building the AppKit menu so real versions appear immediately
+    let deps_mgr_shared = Arc::new(DependencyManager::new(dirs.clone())?);
+
+    // Perform initial dependency discovery (instant on warm disk cache, parallel on cold start)
     let initial_snaps = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .ok()
-        .and_then(|rt| {
-            let mgr = DependencyManager::new(dirs.clone()).ok()?;
-            Some(rt.block_on(async { snapshots_from_infos(&mgr.discover_all(&config).await) }))
+        .map(|rt| {
+            rt.block_on(async {
+                snapshots_from_infos(&deps_mgr_shared.discover_all(&config).await)
+            })
         })
         .unwrap_or_else(initial_dep_snapshots);
 
@@ -1019,6 +1020,7 @@ fn run_macos_tray_daemon(
     let cfg_menu = config.clone();
     let storage_menu = Arc::clone(&storage);
     let dep_busy = Arc::new(AtomicBool::new(false));
+    let deps_mgr_menu = Arc::clone(&deps_mgr_shared);
 
     // Only capture Send + Sync values (MenuId, Arc, PathBuf) in the macOS event handler
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
@@ -1032,6 +1034,7 @@ fn run_macos_tray_daemon(
             }
             let dirs_job = dirs_menu.clone();
             let cfg_job = cfg_menu.clone();
+            let mgr_job = Arc::clone(&deps_mgr_menu);
             let busy_flag = Arc::clone(&dep_busy);
             let _ = std::thread::Builder::new()
                 .name("socialdl-tray-deps".into())
@@ -1040,7 +1043,13 @@ fn run_macos_tray_daemon(
                         .enable_all()
                         .build()
                     {
-                        rt.block_on(execute_dep_action(&dirs_job, &cfg_job, action, |_| {}));
+                        rt.block_on(execute_dep_action(
+                            &dirs_job,
+                            &cfg_job,
+                            &mgr_job,
+                            action,
+                            |_| {},
+                        ));
                     }
                     busy_flag.store(false, Ordering::SeqCst);
                 });
@@ -1265,6 +1274,9 @@ fn run_linux_tray_daemon(
                 let _ = dep_cmd_tx.send(TrayDepAction::Discover);
 
                 tokio::spawn(async move {
+                    let Ok(deps_mgr_bg) = DependencyManager::new(dirs_bg.clone()) else {
+                        return;
+                    };
                     let dep_busy = AtomicBool::new(false);
                     while let Some(action) = dep_cmd_rx.recv().await {
                         if dep_busy.swap(true, Ordering::SeqCst) {
@@ -1281,7 +1293,7 @@ fn run_linux_tray_daemon(
                             }
                         });
 
-                        execute_dep_action(&dirs_bg, &cfg_bg, action, |snaps| {
+                        execute_dep_action(&dirs_bg, &cfg_bg, &deps_mgr_bg, action, |snaps| {
                             let _ = snap_tx.send(snaps);
                         })
                         .await;

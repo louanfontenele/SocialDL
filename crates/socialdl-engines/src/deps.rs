@@ -32,14 +32,14 @@ pub struct InstallResult {
     pub sha256_verified: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubRelease {
     tag_name: String,
     html_url: String,
     assets: Vec<GithubAsset>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
     name: String,
     browser_download_url: String,
@@ -47,11 +47,12 @@ struct GithubAsset {
 }
 
 const DISCOVERY_CACHE_TTL: Duration = Duration::from_secs(60);
+const VERSION_CACHE_FILENAME: &str = "tool-versions-cache.json";
 
 pub struct DependencyManager {
     dirs: AppDirectories,
     http: Client,
-    version_cache: Mutex<HashMap<String, Option<String>>>,
+    version_cache: Mutex<HashMap<String, String>>,
     discovery_cache: Mutex<HashMap<String, (Instant, DependencyInfo)>>,
 }
 
@@ -64,12 +65,24 @@ impl DependencyManager {
             .build()
             .map_err(|e| SocialDlError::Config(format!("HTTP client init failed: {e}")))?;
 
+        let disk_versions = load_disk_version_cache(&dirs.data_dir.join(VERSION_CACHE_FILENAME));
+
         Ok(Self {
             dirs,
             http,
-            version_cache: Mutex::new(HashMap::new()),
+            version_cache: Mutex::new(disk_versions),
             discovery_cache: Mutex::new(HashMap::new()),
         })
+    }
+
+    fn version_cache_path(&self) -> PathBuf {
+        self.dirs.data_dir.join(VERSION_CACHE_FILENAME)
+    }
+
+    fn persist_version_cache(&self) {
+        if let Ok(guard) = self.version_cache.lock() {
+            save_disk_version_cache(&self.version_cache_path(), &guard);
+        }
     }
 
     pub fn invalidate_discovery_cache(&self) {
@@ -86,30 +99,25 @@ impl DependencyManager {
         }
     }
 
-    /// Discovers all dependencies following the 5-tier priority order:
+    /// Discovers all 5 dependencies concurrently following the 5-tier priority order:
     /// 1. Custom user path
     /// 2. System PATH
     /// 3. SocialDL portable tools directory
     /// 4. Known OS installation directories
     /// 5. SocialDL managed tools directory
     pub async fn discover_all(&self, config: &AppConfig) -> Vec<DependencyInfo> {
-        let specs = [
-            ("yt-dlp", true, config.dependencies.yt_dlp_path.as_deref()),
-            ("ffmpeg", true, config.dependencies.ffmpeg_path.as_deref()),
-            ("ffprobe", true, config.dependencies.ffprobe_path.as_deref()),
-            (
+        let (ytdlp, ffmpeg, ffprobe, gallerydl, deno) = tokio::join!(
+            self.discover_one("yt-dlp", true, config.dependencies.yt_dlp_path.as_deref()),
+            self.discover_one("ffmpeg", true, config.dependencies.ffmpeg_path.as_deref()),
+            self.discover_one("ffprobe", true, config.dependencies.ffprobe_path.as_deref()),
+            self.discover_one(
                 "gallery-dl",
                 false,
                 config.dependencies.gallery_dl_path.as_deref(),
             ),
-            ("deno", false, config.dependencies.deno_path.as_deref()),
-        ];
-
-        let mut results = Vec::with_capacity(specs.len());
-        for (name, required, custom) in specs {
-            results.push(self.discover_one(name, required, custom).await);
-        }
-        results
+            self.discover_one("deno", false, config.dependencies.deno_path.as_deref()),
+        );
+        vec![ytdlp, ffmpeg, ffprobe, gallerydl, deno]
     }
 
     pub async fn resolve_binary_path(
@@ -218,11 +226,47 @@ impl DependencyManager {
         .await
         .unwrap_or_default();
 
-        let mut discovered_candidates = Vec::new();
+        // Probe all uncached candidate binaries concurrently while preserving discovery priority order
+        let mut versions: Vec<Option<String>> = vec![None; raw_candidates.len()];
+        let mut join_set: tokio::task::JoinSet<(usize, String, Option<String>)> =
+            tokio::task::JoinSet::new();
+
+        for (idx, (path, _)) in raw_candidates.iter().enumerate() {
+            let key = version_cache_key(name, path);
+            if let Ok(guard) = self.version_cache.lock()
+                && let Some(cached_ver) = guard.get(&key)
+            {
+                versions[idx] = Some(cached_ver.clone());
+                continue;
+            }
+            let tool_name = name.to_string();
+            let bin_path = path.clone();
+            join_set.spawn(async move {
+                let probed = probe_tool_version(&tool_name, &bin_path).await;
+                (idx, key, probed)
+            });
+        }
+
+        let mut cache_dirty = false;
+        while let Some(joined) = join_set.join_next().await {
+            if let Ok((idx, key, probed)) = joined {
+                if let Some(ref ver) = probed
+                    && let Ok(mut guard) = self.version_cache.lock()
+                {
+                    guard.insert(key, ver.clone());
+                    cache_dirty = true;
+                }
+                versions[idx] = probed;
+            }
+        }
+        if cache_dirty {
+            self.persist_version_cache();
+        }
+
+        let mut discovered_candidates = Vec::with_capacity(raw_candidates.len());
         let mut selected: Option<(String, Option<String>, DependencySource)> = None;
 
-        for (path, source) in raw_candidates {
-            let version = self.probe_tool_version_cached(name, &path).await;
+        for ((path, source), version) in raw_candidates.into_iter().zip(versions.into_iter()) {
             let path_str = path.to_string_lossy().to_string();
             if version.is_some() && selected.is_none() {
                 selected = Some((path_str.clone(), version.clone(), source));
@@ -286,18 +330,46 @@ impl DependencyManager {
         info
     }
 
-    /// Queries official GitHub release APIs to check for updates across dependencies.
+    async fn fetch_all_latest_releases(
+        &self,
+        channel: UpdateChannel,
+    ) -> HashMap<&'static str, GithubRelease> {
+        // Query all 4 distinct upstream release feeds concurrently (ffmpeg & ffprobe share BtbN/FFmpeg-Builds)
+        let (ytdlp, ffmpeg, gallerydl, deno) = tokio::join!(
+            self.fetch_latest_release("yt-dlp", channel),
+            self.fetch_latest_release("ffmpeg", channel),
+            self.fetch_latest_release("gallery-dl", channel),
+            self.fetch_latest_release("deno", channel),
+        );
+
+        let mut map = HashMap::with_capacity(5);
+        if let Ok(r) = ytdlp {
+            map.insert("yt-dlp", r);
+        }
+        if let Ok(r) = ffmpeg {
+            map.insert("ffprobe", r.clone());
+            map.insert("ffmpeg", r);
+        }
+        if let Ok(r) = gallerydl {
+            map.insert("gallery-dl", r);
+        }
+        if let Ok(r) = deno {
+            map.insert("deno", r);
+        }
+        map
+    }
+
+    /// Queries official release APIs concurrently to check for updates across dependencies.
     pub async fn check_for_updates(&self, config: &AppConfig) -> Vec<UpdateCheckSummary> {
-        let discovered = self.discover_all(config).await;
+        let (discovered, releases) = tokio::join!(
+            self.discover_all(config),
+            self.fetch_all_latest_releases(config.dependencies.update_channel),
+        );
         let mut summaries = Vec::with_capacity(discovered.len());
 
         for dep in discovered {
-            let release = self
-                .fetch_latest_release(&dep.name, config.dependencies.update_channel)
-                .await
-                .ok();
-
-            let latest_version = release.as_ref().map(|r| normalize_version_tag(&r.tag_name));
+            let release = releases.get(dep.name.as_str());
+            let latest_version = release.map(|r| normalize_version_tag(&r.tag_name));
             let update_available = match (&dep.version, &latest_version) {
                 (Some(cur), Some(lat)) => is_remote_newer(cur, lat),
                 (None, Some(_)) => false,
@@ -310,21 +382,21 @@ impl DependencyManager {
                 latest_version,
                 update_available,
                 can_auto_install: can_install_portable_asset(&dep.name),
-                release_url: release.map(|r| r.html_url),
+                release_url: release.map(|r| r.html_url.clone()),
             });
         }
 
         summaries
     }
 
-    /// Discovers dependencies and enriches them with live `update_available` version tags.
+    /// Discovers dependencies and enriches them with live `update_available` version tags concurrently.
     pub async fn discover_with_updates(&self, config: &AppConfig) -> Vec<DependencyInfo> {
-        let mut deps = self.discover_all(config).await;
+        let (mut deps, releases) = tokio::join!(
+            self.discover_all(config),
+            self.fetch_all_latest_releases(config.dependencies.update_channel),
+        );
         for dep in &mut deps {
-            if let Ok(rel) = self
-                .fetch_latest_release(&dep.name, config.dependencies.update_channel)
-                .await
-            {
+            if let Some(rel) = releases.get(dep.name.as_str()) {
                 let latest = normalize_version_tag(&rel.tag_name);
                 if let Some(ref cur) = dep.version
                     && is_remote_newer(cur, &latest)
@@ -668,25 +740,20 @@ impl DependencyManager {
         name: &str,
         binary_path: &Path,
     ) -> Option<String> {
-        let mtime_secs = std::fs::metadata(binary_path)
-            .ok()
-            .and_then(|m| m.modified().ok())
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        let cache_key = format!("{}|{}|{}", name, binary_path.to_string_lossy(), mtime_secs);
+        let cache_key = version_cache_key(name, binary_path);
 
         if let Ok(guard) = self.version_cache.lock()
             && let Some(cached) = guard.get(&cache_key)
         {
-            return cached.clone();
+            return Some(cached.clone());
         }
 
         let probed = probe_tool_version(name, binary_path).await;
-        if probed.is_some()
-            && let Ok(mut guard) = self.version_cache.lock()
-        {
-            guard.insert(cache_key, probed.clone());
+        if let Some(ref ver) = probed {
+            if let Ok(mut guard) = self.version_cache.lock() {
+                guard.insert(cache_key, ver.clone());
+            }
+            self.persist_version_cache();
         }
         probed
     }
@@ -1128,11 +1195,43 @@ fn known_system_tool_dirs() -> Vec<PathBuf> {
 }
 
 fn normalize_dedup_key(p: &Path) -> String {
-    let s = p.to_string_lossy().to_string();
+    let resolved = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let raw = resolved.to_string_lossy();
+    let clean = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
     if cfg!(windows) {
-        s.to_ascii_lowercase()
+        clean.to_ascii_lowercase()
     } else {
-        s
+        clean.to_string()
+    }
+}
+
+fn version_cache_key(name: &str, binary_path: &Path) -> String {
+    let meta = std::fs::metadata(binary_path).ok();
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    let mtime_secs = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    format!("{}|{}|{}|{}", name, normalize_dedup_key(binary_path), size, mtime_secs)
+}
+
+fn load_disk_version_cache(path: &Path) -> HashMap<String, String> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<HashMap<String, String>>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_disk_version_cache(path: &Path, map: &HashMap<String, String>) {
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(serialized) = serde_json::to_string(map) {
+        let tmp = path.with_extension("json.tmp");
+        if std::fs::write(&tmp, serialized).is_ok() {
+            let _ = std::fs::rename(&tmp, path);
+        }
     }
 }
 

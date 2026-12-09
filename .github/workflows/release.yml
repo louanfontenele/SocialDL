@@ -9,7 +9,7 @@ on:
       tag:
         description: "Optional tag name for dry-run artifact build"
         required: false
-        default: "v0.4.6"
+        default: "v0.4.7"
 
 permissions:
   contents: read

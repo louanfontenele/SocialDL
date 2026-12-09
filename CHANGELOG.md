@@ -4,6 +4,12 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.7] - 2026-12-09
+
+### Improved
+- **Instant System Tray & Dependency Version Detection**: Added a persistent disk version cache (`tool-versions-cache.json` keyed by tool name, canonical path, file size, and mtime) so tray launches and `socialdl deps` load all 5 versions in milliseconds without re-unpacking PyInstaller executables (`yt-dlp.exe` / `gallery-dl.exe`) on every startup.
+- **Parallel Discovery & Parallel Update Checks**: Parallelized `DependencyManager::discover_all` via `tokio::join!`, parallelized multi-candidate version probing via `tokio::task::JoinSet`, deduplicated Windows WinGet symlinks/links via `fs::canonicalize`, parallelized all 4 upstream release feed requests (eliminating duplicate `BtbN/FFmpeg-Builds` queries for `ffmpeg`/`ffprobe`), and reused a shared `Arc<DependencyManager>` across tray jobs.
+
 ## [0.4.6] - 2026-12-09
 
 ### Fixed
