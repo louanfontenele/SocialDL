@@ -58,7 +58,7 @@ interface OverlayPosition {
 
 const DEFAULT_PILL_WIDTH = 224;
 const DEFAULT_PILL_HEIGHT = 34;
-const COMPACT_PILL_WIDTH = 68;
+const COMPACT_PILL_WIDTH = 112;
 const COMPACT_PILL_HEIGHT = 32;
 const COMPACT_WIDTH_THRESHOLD = 460;
 const COMPACT_HEIGHT_THRESHOLD = 260;
@@ -555,6 +555,14 @@ export function VideoCornerOverlay({
     return null;
   }
 
+  // The badge describes observed playback, not an unverified maximum available stream.
+  const playbackQuality = target.kind === "video" ? target.qualityHint : undefined;
+  const qualityBadge = playbackQuality === "4320p" ? "8K"
+    : playbackQuality === "2160p" ? "4K"
+    : playbackQuality === "1440p" ? "QHD"
+    : playbackQuality === "1080p" ? "FULL HD"
+    : playbackQuality === "720p" ? "HD"
+    : playbackQuality;
   const triggerDownload = async (prefs: DownloadPreferences) => {
     setMenuOpen(false);
     if (connState === "online_unpaired") {
@@ -650,7 +658,7 @@ export function VideoCornerOverlay({
           disabled={submitting}
           title={
             target.kind === "video"
-              ? `${t.overlayDownloadVideo} (${t.overlayBestBadge})`
+              ? `${t.overlayDownloadVideo} (${playbackQuality ? `${t.overlayPlaybackQuality}: ${playbackQuality}` : t.overlayBestBadge})`
               : target.kind === "image"
                 ? target.isGallery
                   ? t.overlayDownloadGallery
@@ -716,10 +724,13 @@ export function VideoCornerOverlay({
                           : t.overlayDownloadImage
                         : t.overlayDownloadMedia}
                   </span>
-                  <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
-                    {t.overlayBestBadge}
-                  </span>
+                  {target.kind !== "video" && <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">{t.overlayBestBadge}</span>}
                 </>
+              )}
+              {qualityBadge && (
+                <span title={`${t.overlayPlaybackQuality}: ${playbackQuality}`} className="whitespace-nowrap rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
+                  {qualityBadge}
+                </span>
               )}
             </>
           )}

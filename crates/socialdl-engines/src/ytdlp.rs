@@ -1058,7 +1058,7 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
     }
 }
 
-const STANDARD_QUALITY_TIERS: &[u32] = &[2160, 1440, 1080, 720, 480, 360, 240, 144];
+const STANDARD_QUALITY_TIERS: &[u32] = &[4320, 2160, 1440, 1080, 720, 480, 360, 240, 144];
 
 fn match_standard_quality_tier(short_side: u32) -> Option<u32> {
     // Allow +/-16px tolerance for encoder macroblock alignment (e.g. 1088 -> 1080)
@@ -1068,7 +1068,7 @@ fn match_standard_quality_tier(short_side: u32) -> Option<u32> {
         .find(|&tier| short_side.abs_diff(tier) <= 16)
 }
 
-/// Curates all real, supported video quality presets detected in `formats` (capped at 2160p 4K),
+/// Curates real video quality presets detected in `formats`, including 8K and native sizes,
 /// normalizing minor +/-16px macroblock padding to standard tiers (`1088 -> 1080`) while preserving
 /// authentic platform-specific resolutions (such as `270p` on X/Twitter or `540p`/`576p` on TikTok
 /// and Instagram) and surfacing `60fps` only when the media actually provides >=48fps streams.
@@ -1092,11 +1092,6 @@ pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPres
             _ => continue,
         };
 
-        // Cap presets to 2160p (4K) max tier
-        if short_side > 2176 {
-            continue;
-        }
-
         // Normalize macroblock padding near standard tiers (e.g. 1088 -> 1080) while preserving
         // native non-standard resolutions (e.g. 270p, 540p, 576p, 640p).
         let tier = match_standard_quality_tier(short_side).unwrap_or(short_side);
@@ -1108,15 +1103,18 @@ pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPres
         };
         let bitrate = f.bitrate_kbps.unwrap_or(0.0).max(0.0) as u64;
 
-        let is_high_fps = tier >= 720 && raw_fps >= 48.0;
+        let is_high_fps = raw_fps >= 48.0;
         let label = if is_high_fps {
             format!("{tier}p{}", rounded_fps.unwrap_or(60))
         } else {
             format!("{tier}p")
         };
         let badge = match tier {
+            4320 => Some("8K".to_string()),
             2160 => Some("4K".to_string()),
-            1440 | 1080 => Some("HD".to_string()),
+            1440 => Some("QHD".to_string()),
+            1080 => Some("Full HD".to_string()),
+            720 => Some("HD".to_string()),
             _ => None,
         };
 

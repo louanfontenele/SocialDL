@@ -4,6 +4,15 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Replace the persistent SocialDL text launcher with a compact icon and optional hidden mode; workspace remains accessible by menu or Alt+Shift+D.
+- Reduce repeated DOM scans and pointer work; suspend automatic queue polling in hidden tabs.
+- Recognize hidden gallery images, explicit Reddit carousels and nonstandard video resolutions; prefer gallery inspection for image posts and avoid reporting a single CDN image as a complete gallery.
+- Show observed playback resolution on the overlay (HD, Full HD, QHD, 4K, 8K or exact native p value), without claiming it is the maximum download quality.
+- Restore 8K quality presets and distinguish HD, Full HD and QHD.
+- Improve dependency version parsing, numeric comparisons and cache invalidation precision.
+
 ## [0.4.9] - 2026-12-09
 
 ### Fixed

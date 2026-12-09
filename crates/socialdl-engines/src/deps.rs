@@ -1208,17 +1208,17 @@ fn normalize_dedup_key(p: &Path) -> String {
 fn version_cache_key(name: &str, binary_path: &Path) -> String {
     let meta = std::fs::metadata(binary_path).ok();
     let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime_secs = meta
+    let mtime_nanos = meta
         .and_then(|m| m.modified().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs())
+        .map(|d| d.as_nanos())
         .unwrap_or(0);
     format!(
         "{}|{}|{}|{}",
         name,
         normalize_dedup_key(binary_path),
         size,
-        mtime_secs
+        mtime_nanos
     )
 }
 
@@ -1271,37 +1271,38 @@ pub async fn probe_tool_version(name: &str, binary_path: &Path) -> Option<String
         return None;
     }
 
-    let text = String::from_utf8_lossy(&output.stdout);
-    let first_line = text.lines().next()?.trim();
-    if first_line.is_empty() {
-        return None;
-    }
-
-    Some(extract_clean_version(name, first_line))
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    stdout
+        .lines()
+        .chain(stderr.lines())
+        .find_map(|line| extract_clean_version(name, line.trim()))
 }
 
-fn extract_clean_version(name: &str, line: &str) -> String {
-    match name {
+fn extract_clean_version(name: &str, line: &str) -> Option<String> {
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    let token = match name {
         "ffmpeg" | "ffprobe" => {
-            // e.g. "ffmpeg version 9.1-full_build-www.gyan.dev Copyright..."
-            let parts: Vec<&str> = line.split_whitespace().collect();
-            if parts.len() >= 3 && parts[1] == "version" {
-                parts[2].to_string()
-            } else {
-                line.to_string()
+            if first != name || parts.next()? != "version" {
+                return None;
             }
+            parts.next()?
         }
         "deno" => {
-            // e.g. "deno 2.2.1 (stable, release, x86_64-pc-windows-msvc)"
-            line.split_whitespace().nth(1).unwrap_or(line).to_string()
+            if first != "deno" {
+                return None;
+            }
+            parts.next()?
         }
-        _ => line
-            .split_whitespace()
-            .next()
-            .unwrap_or(line)
-            .trim_start_matches('v')
-            .to_string(),
+        _ if first == name => parts.next()?,
+        _ => first,
+    };
+    let clean = token.trim_start_matches('v');
+    if !clean.starts_with(|c: char| c.is_ascii_digit()) && !clean.starts_with("N-") {
+        return None;
     }
+    Some(clean.to_string())
 }
 
 fn normalize_version_tag(tag: &str) -> String {
@@ -1314,7 +1315,9 @@ fn is_remote_newer(current: &str, latest: &str) -> bool {
     if cur == lat || lat == "latest" {
         return false;
     }
-    parse_numeric_segments(&lat) > parse_numeric_segments(&cur)
+    let current_parts = parse_numeric_segments(&cur);
+    let latest_parts = parse_numeric_segments(&lat);
+    !current_parts.is_empty() && !latest_parts.is_empty() && latest_parts > current_parts
 }
 
 fn is_version_newer(candidate: Option<&str>, current: Option<&str>) -> bool {
@@ -1326,9 +1329,47 @@ fn is_version_newer(candidate: Option<&str>, current: Option<&str>) -> bool {
 }
 
 fn parse_numeric_segments(ver: &str) -> Vec<u64> {
-    ver.split(|c: char| !c.is_ascii_digit())
-        .filter(|s| !s.is_empty())
-        .take(4)
-        .filter_map(|s| s.parse::<u64>().ok())
-        .collect()
+    // Never compare arbitrary build tags (e.g. BtbN "latest" / "autobuild-...") to releases.
+    if !ver.starts_with(|c: char| c.is_ascii_digit()) {
+        return Vec::new();
+    }
+    let release = ver.split(['-', '+']).next().unwrap_or(ver);
+    let mut parts: Vec<u64> = release
+        .split('.')
+        .map(str::parse)
+        .collect::<Result<_, _>>()
+        .unwrap_or_default();
+    while parts.last() == Some(&0) {
+        parts.pop();
+    }
+    parts
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn parses_named_and_plain_versions_without_accepting_warnings() {
+        assert_eq!(
+            extract_clean_version("gallery-dl", "gallery-dl 1.30.0").as_deref(),
+            Some("1.30.0")
+        );
+        assert_eq!(
+            extract_clean_version("yt-dlp", "2026.12.09").as_deref(),
+            Some("2026.12.09")
+        );
+        assert_eq!(extract_clean_version("yt-dlp", "WARNING: missing runtime"), None);
+        assert_eq!(
+            extract_clean_version("ffmpeg", "ffmpeg version N-123-gabcdef").as_deref(),
+            Some("N-123-gabcdef")
+        );
+    }
+
+    #[test]
+    fn compares_release_versions_without_false_build_tag_updates() {
+        assert!(is_remote_newer("1.29.9", "v1.30.0"));
+        assert!(!is_remote_newer("9.1-full_build", "autobuild-2026-12-09"));
+        assert!(!is_remote_newer("9.1", "9.1.0"));
+    }
 }

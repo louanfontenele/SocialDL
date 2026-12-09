@@ -81,6 +81,7 @@ export interface TranslationDictionary {
   overlayDownloadGallery: string;
   overlayDownloadMedia: string;
   overlayBestBadge: string;
+  overlayPlaybackQuality: string;
   overlayQueued: string;
   overlayBestAuto: string;
   overlayOriginalImage: string;
@@ -196,6 +197,7 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayDownloadGallery: "Download gallery",
     overlayDownloadMedia: "Download media",
     overlayBestBadge: "Best",
+    overlayPlaybackQuality: "Playback resolution",
     overlayQueued: "Added to queue",
     overlayBestAuto: "Best quality (Max · No Watermark)",
     overlayOriginalImage: "Original resolution (Best)",
@@ -309,6 +311,7 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayDownloadGallery: "Baixar galeria",
     overlayDownloadMedia: "Baixar mídia",
     overlayBestBadge: "Melhor",
+    overlayPlaybackQuality: "Resolução em reprodução",
     overlayQueued: "Na fila",
     overlayBestAuto: "Melhor qualidade (Máx · Sem Marca)",
     overlayOriginalImage: "Resolução original (Melhor)",

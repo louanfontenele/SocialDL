@@ -189,7 +189,7 @@ pub struct MediaFormatOption {
 }
 
 /// Curated YouTube-style quality preset derived strictly from real available formats
-/// (capped to standard 2160p..144p tiers with conditional 60fps support, or exact native size).
+/// (standard resolution tiers or exact native size, including 8K when available).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct QualityPresetOption {
     pub format_id: String,

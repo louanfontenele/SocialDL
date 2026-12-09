@@ -11,7 +11,8 @@ use serde::{Deserialize, Serialize};
 use socialdl_core::config::{AppConfig, PROTOCOL_VERSION, UpdateChannel};
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    BridgeEvent, BulkDownloadRequest, CookiePolicy, CreateDownloadRequest, DependencySource, DownloadMode,
+    BridgeEvent, BulkDownloadRequest, CookiePolicy, CreateDownloadRequest, DependencySource,
+    DownloadMode,
 };
 use socialdl_core::platforms::PlatformRegistry;
 use socialdl_engines::deps::MANAGED_TOOLS;
@@ -459,7 +460,10 @@ async fn post_media_inspect(
             if cache.len() >= 64 {
                 cache.retain(|_, (ts, _)| ts.elapsed() < INSPECT_TTL);
                 if cache.len() >= 64
-                    && let Some(oldest) = cache.iter().min_by_key(|(_, (ts, _))| *ts).map(|(k, _)| k.clone())
+                    && let Some(oldest) = cache
+                        .iter()
+                        .min_by_key(|(_, (ts, _))| *ts)
+                        .map(|(k, _)| k.clone())
                 {
                     cache.remove(&oldest);
                 }

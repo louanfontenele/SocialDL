@@ -113,7 +113,8 @@ impl EngineRouter {
         url: &ValidatedMediaUrl,
         config: &AppConfig,
     ) -> Result<MediaInspection, SocialDlError> {
-        self.inspect_with_mode(url, config, DownloadMode::Auto).await
+        self.inspect_with_mode(url, config, DownloadMode::Auto)
+            .await
     }
 
     pub async fn inspect_with_mode(
@@ -194,10 +195,8 @@ impl EngineRouter {
         }
 
         // Verified social CDN fallback for hovered high-res images when extractor requires cookies or lacks gallery support
-        if matches!(
-            ctx.preferences.mode,
-            DownloadMode::Image
-        ) && let Some(ref cdn_raw) = ctx.fallback_media_url
+        if matches!(ctx.preferences.mode, DownloadMode::Image)
+            && let Some(ref cdn_raw) = ctx.fallback_media_url
             && let Ok(cdn_url) =
                 socialdl_core::platforms::PlatformRegistry::validate_social_cdn_asset_url(
                     cdn_raw,
@@ -392,7 +391,7 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
         };
 
         let formats = vec![
-            make_fmt("571", 7680, 4320, 60.0, "av01"), // 8K should be excluded
+            make_fmt("571", 7680, 4320, 60.0, "av01"), // 8K is available
             make_fmt("315", 3840, 2160, 60.0, "vp9"),
             make_fmt("299", 1920, 1080, 60.0, "avc1"),
             make_fmt("137", 1920, 1080, 30.0, "avc1"),
@@ -402,11 +401,13 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
 
         let opts = extract_quality_options(&formats);
         let labels: Vec<&str> = opts.iter().map(|o| o.label.as_str()).collect();
-        assert_eq!(labels, vec!["2160p60", "1080p60", "720p", "480p"]);
-        assert_eq!(opts[0].badge.as_deref(), Some("4K"));
-        assert_eq!(opts[1].badge.as_deref(), Some("HD"));
-        assert_eq!(opts[1].format_id, "299");
-        assert_eq!(opts[2].badge, None);
+        assert_eq!(labels, vec!["4320p60", "2160p60", "1080p60", "720p", "480p"]);
+        assert_eq!(opts[0].badge.as_deref(), Some("8K"));
+        assert_eq!(opts[1].badge.as_deref(), Some("4K"));
+        assert_eq!(opts[2].badge.as_deref(), Some("Full HD"));
+        assert_eq!(opts[2].format_id, "299");
+        assert_eq!(opts[3].badge.as_deref(), Some("HD"));
+        assert_eq!(opts[4].badge, None);
 
         // Platform-specific resolutions (e.g. X/Twitter 270p alongside 1080p/720p/360p)
         // must all be preserved instead of dropped.
@@ -453,7 +454,7 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
             .unwrap()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
-            .as_secs();
+            .as_nanos();
         let canon = std::fs::canonicalize(&fake_bin).unwrap_or_else(|_| fake_bin.clone());
         let raw = canon.to_string_lossy();
         let clean = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
