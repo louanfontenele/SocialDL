@@ -262,7 +262,7 @@ impl DependencyManager {
         let mut discovered_candidates = Vec::with_capacity(raw_candidates.len());
         let mut selected: Option<(String, Option<String>, DependencySource)> = None;
 
-        for ((path, source), version) in raw_candidates.into_iter().zip(versions.into_iter()) {
+        for ((path, source), version) in raw_candidates.into_iter().zip(versions) {
             let path_str = path.to_string_lossy().to_string();
             if version.is_some() && selected.is_none() {
                 selected = Some((path_str.clone(), version.clone(), source));
