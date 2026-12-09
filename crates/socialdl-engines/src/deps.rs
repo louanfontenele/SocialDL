@@ -608,17 +608,22 @@ impl DependencyManager {
         }
 
         if matches!(tool, "ffmpeg" | "ffprobe") {
-            let releases: Vec<GithubRelease> = resp.json().await.map_err(|e| {
-                SocialDlError::EngineExecution {
-                    tool: "Dependency Updater".into(),
-                    reason: format!("Failed parsing FFmpeg releases: {e}"),
-                    retryable: true,
-                }
-            })?;
+            let releases: Vec<GithubRelease> =
+                resp.json()
+                    .await
+                    .map_err(|e| SocialDlError::EngineExecution {
+                        tool: "Dependency Updater".into(),
+                        reason: format!("Failed parsing FFmpeg releases: {e}"),
+                        retryable: true,
+                    })?;
             return releases
                 .into_iter()
-                .find(|r| r.tag_name.starts_with("autobuild-") && release_version(tool, r).is_some())
-                .ok_or_else(|| SocialDlError::Validation("No versioned FFmpeg build found".into()));
+                .find(|r| {
+                    r.tag_name.starts_with("autobuild-") && release_version(tool, r).is_some()
+                })
+                .ok_or_else(|| {
+                    SocialDlError::Validation("No versioned FFmpeg build found".into())
+                });
         }
 
         resp.json::<GithubRelease>()
@@ -871,9 +876,11 @@ fn select_asset_for_current_platform(
     for wanted in preferred_names {
         if let Some(asset) = release.assets.iter().find(|a| {
             a.name == *wanted
-                || wanted.strip_prefix("ffmpeg-master-latest-").is_some_and(|suffix| {
-                    a.name.starts_with("ffmpeg-N-") && a.name.ends_with(&format!("-{suffix}"))
-                })
+                || wanted
+                    .strip_prefix("ffmpeg-master-latest-")
+                    .is_some_and(|suffix| {
+                        a.name.starts_with("ffmpeg-N-") && a.name.ends_with(&format!("-{suffix}"))
+                    })
         }) {
             return Ok(SelectedAsset {
                 asset_name: asset.name.clone(),

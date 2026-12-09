@@ -439,7 +439,10 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
             }
             let code = elems[0].as_i64().unwrap_or(0);
             if code == 2
-                && let Some(meta) = elems.get(1).and_then(|v| v.as_object()).or_else(|| elems.get(2).and_then(|v| v.as_object()))
+                && let Some(meta) = elems
+                    .get(1)
+                    .and_then(|v| v.as_object())
+                    .or_else(|| elems.get(2).and_then(|v| v.as_object()))
             {
                 if title.is_none() {
                     title = meta
@@ -474,7 +477,21 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
                     .or_else(|| {
                         let parsed = url::Url::parse(asset_url.as_deref()?).ok()?;
                         let ext = parsed.path().rsplit_once('.')?.1.to_ascii_lowercase();
-                        matches!(ext.as_str(), "jpg" | "jpeg" | "png" | "webp" | "gif" | "avif" | "mp4" | "webm" | "mov" | "mkv" | "m4v").then_some(ext)
+                        matches!(
+                            ext.as_str(),
+                            "jpg"
+                                | "jpeg"
+                                | "png"
+                                | "webp"
+                                | "gif"
+                                | "avif"
+                                | "mp4"
+                                | "webm"
+                                | "mov"
+                                | "mkv"
+                                | "m4v"
+                        )
+                        .then_some(ext)
                     });
                 let width = meta
                     .and_then(|m| m.get("width"))
@@ -486,7 +503,8 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
                     .map(|h| h as u32);
 
                 let idx = gallery_items.len() + 1;
-                let is_video = matches!(ext.as_deref(), Some("mp4" | "webm" | "mov" | "mkv" | "m4v"));
+                let is_video =
+                    matches!(ext.as_deref(), Some("mp4" | "webm" | "mov" | "mkv" | "m4v"));
                 let kind = if is_video {
                     MediaKind::Video
                 } else if ext.as_deref() == Some("gif") {
