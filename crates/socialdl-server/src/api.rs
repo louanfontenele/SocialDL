@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use socialdl_core::config::{AppConfig, PROTOCOL_VERSION, UpdateChannel};
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    BridgeEvent, BulkDownloadRequest, CookiePolicy, CreateDownloadRequest, DependencySource,
+    BridgeEvent, BulkDownloadRequest, CookiePolicy, CreateDownloadRequest, DependencySource, DownloadMode,
 };
 use socialdl_core::platforms::PlatformRegistry;
 use socialdl_engines::deps::MANAGED_TOOLS;
@@ -404,6 +404,7 @@ async fn post_dependencies_update(
 #[derive(Deserialize)]
 struct InspectRequest {
     url: String,
+    mode: Option<DownloadMode>,
 }
 
 async fn post_media_inspect(
@@ -420,7 +421,8 @@ async fn post_media_inspect(
     };
 
     const INSPECT_TTL: Duration = Duration::from_secs(300);
-    let cache_key = validated.canonical.clone();
+    let mode = body.mode.unwrap_or(DownloadMode::Auto);
+    let cache_key = format!("{mode:?}|{}", validated.canonical);
 
     // Fast path: serve fresh cached inspection immediately (<1ms)
     if let Some((ts, cached)) = state.inspect_cache.read().await.get(&cache_key)
@@ -451,11 +453,16 @@ async fn post_media_inspect(
     }
 
     let cfg = state.config.read().await.clone();
-    match state.router.inspect(&validated, &cfg).await {
+    match state.router.inspect_with_mode(&validated, &cfg, mode).await {
         Ok(inspection) => {
             let mut cache = state.inspect_cache.write().await;
             if cache.len() >= 64 {
                 cache.retain(|_, (ts, _)| ts.elapsed() < INSPECT_TTL);
+                if cache.len() >= 64
+                    && let Some(oldest) = cache.iter().min_by_key(|(_, (ts, _))| *ts).map(|(k, _)| k.clone())
+                {
+                    cache.remove(&oldest);
+                }
             }
             cache.insert(cache_key, (std::time::Instant::now(), inspection.clone()));
             Json(inspection).into_response()

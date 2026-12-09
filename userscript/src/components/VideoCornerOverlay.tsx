@@ -18,6 +18,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from
 import type { OverlayCornerPref, OverlaySizePref } from "../api/client";
 import {
   type DownloadPreferences,
+  type DownloadMode,
   type MediaInspection,
   type QualityPresetOption,
   defaultDownloadPreferences,
@@ -43,7 +44,7 @@ interface VideoCornerOverlayProps {
     fallbackMediaUrl?: string,
   ) => Promise<boolean>;
   onFetchInspection: (url: string) => Promise<MediaInspection>;
-  onInspect: (url: string) => void;
+  onInspect: (url: string, mode?: DownloadMode) => void;
   t: TranslationDictionary;
 }
 
@@ -257,7 +258,7 @@ export function VideoCornerOverlay({
       hideTimerRef.current = window.setTimeout(() => {
         if (hoveringOverlayRef.current || draggingRef.current) return;
         // On vertical feeds (TikTok / Shorts / Reels), keep subtle pill anchored to actively playing video
-        const playing = detectActiveViewportVideo();
+        const playing = detectActiveViewportVideo(true);
         if (playing && !dismissedElementsRef.current.has(playing.element)) {
           activeElementRef.current = playing.element;
           setTarget(playing);
@@ -284,14 +285,18 @@ export function VideoCornerOverlay({
 
     // Initial & playback auto-detection so TikTok / Shorts / Reels show the pill immediately
     const syncActivePlayingVideo = () => {
-      if (hoveringOverlayRef.current || draggingRef.current) return;
-      const activeVid = detectActiveViewportVideo();
+      if (document.hidden || hoveringOverlayRef.current || draggingRef.current) return;
+      const activeVid = detectActiveViewportVideo(true);
       if (activeVid && !dismissedElementsRef.current.has(activeVid.element)) {
         lockTarget(activeVid, corner);
       }
     };
 
     const initTimer = window.setTimeout(syncActivePlayingVideo, 350);
+    let pointerFrame = 0;
+    let scrollFrame = 0;
+    let clickTimer: number | undefined;
+    let lastProbe = -Infinity;
 
     // Capture-phase pointermove pierces TikTok xgplayer & custom player stopPropagation()
     const onPointerMove = (e: PointerEvent | MouseEvent) => {
@@ -332,17 +337,17 @@ export function VideoCornerOverlay({
         return;
       }
 
-      if (rafPendingRef.current) return;
-      rafPendingRef.current = true;
-
       const { clientX, clientY, target: evtTarget } = e;
       lastPointerRef.current = { x: clientX, y: clientY };
-      window.requestAnimationFrame(() => {
+      if (document.hidden || rafPendingRef.current || performance.now() - lastProbe < 80) return;
+      lastProbe = performance.now();
+      rafPendingRef.current = true;
+      pointerFrame = window.requestAnimationFrame(() => {
         rafPendingRef.current = false;
-        const found = detectHoveredMediaAtPoint(clientX, clientY, evtTarget);
+        const found = detectHoveredMediaAtPoint(clientX, clientY, evtTarget, true);
         if (found && !dismissedElementsRef.current.has(found.element)) {
           lockTarget(found, corner);
-        } else if (activeElementRef.current && !menuOpen) {
+        } else if (activeElementRef.current && !menuOpen && hideTimerRef.current === null) {
           scheduleHideIfNoActiveVideo(corner);
         }
       });
@@ -373,7 +378,7 @@ export function VideoCornerOverlay({
       }
       if (scrollRafRef.current) return;
       scrollRafRef.current = true;
-      window.requestAnimationFrame(() => {
+      scrollFrame = window.requestAnimationFrame(() => {
         scrollRafRef.current = false;
         if (hoveringOverlayRef.current || draggingRef.current) return;
 
@@ -384,6 +389,7 @@ export function VideoCornerOverlay({
             lastPointerRef.current.x,
             lastPointerRef.current.y,
             null,
+            true,
           );
           if (underCursor && !dismissedElementsRef.current.has(underCursor.element)) {
             lockTarget(underCursor, corner);
@@ -392,7 +398,7 @@ export function VideoCornerOverlay({
         }
 
         // 2. If nothing is directly under the cursor, prefer an actively playing dominant viewport video
-        const playingVid = detectActiveViewportVideo();
+        const playingVid = detectActiveViewportVideo(true);
         if (playingVid && !dismissedElementsRef.current.has(playingVid.element)) {
           lockTarget(playingVid, corner);
           return;
@@ -423,7 +429,8 @@ export function VideoCornerOverlay({
     // Re-check media shortly after clicks (handles Instagram / X / TikTok carousel Next/Prev slide buttons!)
     const onPageClick = () => {
       if (hoveringOverlayRef.current) return;
-      window.setTimeout(syncPositionOnScrollOrResize, 140);
+      if (clickTimer !== undefined) window.clearTimeout(clickTimer);
+      clickTimer = window.setTimeout(syncPositionOnScrollOrResize, 140);
     };
 
     window.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
@@ -441,6 +448,11 @@ export function VideoCornerOverlay({
 
     return () => {
       window.clearTimeout(initTimer);
+      window.cancelAnimationFrame(pointerFrame);
+      window.cancelAnimationFrame(scrollFrame);
+      if (clickTimer !== undefined) window.clearTimeout(clickTimer);
+      rafPendingRef.current = false;
+      scrollRafRef.current = false;
       window.removeEventListener("pointermove", onPointerMove, true);
       window.removeEventListener("pointerup", onPointerUp, true);
       window.removeEventListener("click", onPageClick, true);
@@ -969,7 +981,7 @@ export function VideoCornerOverlay({
             role="menuitem"
             onClick={() => {
               setMenuOpen(false);
-              onInspect(target.postUrl);
+              onInspect(target.postUrl, target.kind === "image" ? "gallery" : "auto");
             }}
             className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left font-medium text-blue-400 transition-colors hover:bg-blue-500/15"
           >

@@ -176,7 +176,7 @@ export function resolveCurrentPageMediaUrl(): string | null {
 }
 
 const SINGLE_POST_CARD_SELECTOR =
-  'article, [data-testid="tweet"], shreddit-post, [data-e2e="recommend-list-item-container"], [data-testid="post-container"]';
+  'article, [role="article"], [data-testid="tweet"], shreddit-post, [data-e2e="recommend-list-item-container"], [data-e2e="browse-video"], [data-testid="post-container"], [data-testid^="feedItem-by-"]';
 
 /**
  * Walks up from an element through parent elements (piercing Shadow DOM hosts) up to 36 levels
@@ -576,7 +576,9 @@ export function startContextualMediaDetector(callbacks: {
   onUrlChanged: (newUrl: string) => void;
 }): () => void {
   const adapter = detectPlatformForHost(window.location.hostname);
-  const processedElements = new WeakSet<Element>();
+  const insertedHosts = new Set<HTMLElement>();
+  const pendingRoots = new Set<Element>();
+  let fullScanPending = false;
   let debounceTimer: number | null = null;
   let lastHref = window.location.href;
 
@@ -585,34 +587,31 @@ export function startContextualMediaDetector(callbacks: {
     if (!adapter?.containerSelector || !adapter.resolvePostUrl || adapter.id === "tiktok") {
       return;
     }
-    let matches: NodeListOf<Element>;
+    const selector = adapter.containerSelector;
+    const matches = new Set<Element>();
     try {
-      matches = root.querySelectorAll(adapter.containerSelector);
+      if (root instanceof Element) {
+        if (!root.isConnected || root.closest("[data-socialdl-contextual='1'], #socialdl-shadow-host")) return;
+        const closest = root.closest(selector);
+        if (closest) matches.add(closest);
+      }
+      for (const match of root.querySelectorAll(selector)) matches.add(match);
     } catch {
       return;
     }
 
     for (const container of matches) {
-      if (processedElements.has(container)) continue;
-      // Ensure at most ONE inline contextual pill per post card (prevents duplicate pills across multiple `<section>` rows in an Instagram `<article>`)
+      // Check live DOM rather than a permanent WeakSet: virtualized feeds can remove our buttons.
       const postCard = container.closest(SINGLE_POST_CARD_SELECTOR);
-      if (postCard && (processedElements.has(postCard) || postCard.querySelector("[data-socialdl-contextual='1']"))) {
-        processedElements.add(container);
-        continue;
-      }
-      if (container.querySelector("[data-socialdl-contextual='1']")) {
-        processedElements.add(container);
-        continue;
-      }
-
+      if (postCard?.querySelector("[data-socialdl-contextual='1']")) continue;
+      if (container.querySelector("[data-socialdl-contextual='1']")) continue;
+      if (adapter.id === "reddit" && container.nextElementSibling?.matches("[data-socialdl-contextual='1']")) continue;
       const postUrl = adapter.resolvePostUrl(container);
       if (!postUrl) continue;
 
-      processedElements.add(container);
-      if (postCard) processedElements.add(postCard);
-
       const host = document.createElement("span");
       host.setAttribute("data-socialdl-contextual", "1");
+      insertedHosts.add(host);
       const shadow = host.attachShadow({ mode: "open" });
 
       const style = document.createElement("style");
@@ -664,40 +663,59 @@ export function startContextualMediaDetector(callbacks: {
   const scheduleScan = () => {
     if (window.location.href !== lastHref) {
       lastHref = window.location.href;
+      fullScanPending = true;
       callbacks.onUrlChanged(lastHref);
     }
-    if (debounceTimer !== null) return;
+    if (document.hidden || debounceTimer !== null) return;
     debounceTimer = window.setTimeout(() => {
       debounceTimer = null;
-      scanCandidateRoot(document);
+      for (const host of insertedHosts) {
+        if (!host.isConnected) insertedHosts.delete(host);
+      }
+      if (fullScanPending) scanCandidateRoot(document);
+      else for (const root of pendingRoots) scanCandidateRoot(root);
+      pendingRoots.clear();
+      fullScanPending = false;
     }, 350);
   };
 
   scanCandidateRoot(document);
 
   const observer = new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      if (m.addedNodes.length > 0) {
-        scheduleScan();
-        break;
+    if (!adapter?.containerSelector || adapter.id === "tiktok") return;
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (!(node instanceof Element) || node.matches("[data-socialdl-contextual='1'], #socialdl-shadow-host")) continue;
+        pendingRoots.add(node);
+        if (pendingRoots.size > 128) {
+          pendingRoots.clear();
+          fullScanPending = true;
+          break;
+        }
       }
+      if (fullScanPending) break;
     }
+    if (pendingRoots.size || fullScanPending) scheduleScan();
   });
 
   if (document.body) {
     observer.observe(document.body, { childList: true, subtree: true });
   }
 
+  document.addEventListener("visibilitychange", scheduleScan);
   window.addEventListener("popstate", scheduleScan);
   window.addEventListener("yt-navigate-finish", scheduleScan);
   const urlPoll = window.setInterval(() => {
-    if (window.location.href !== lastHref) {
+    if (!document.hidden && window.location.href !== lastHref) {
       scheduleScan();
     }
   }, 1000);
 
   return () => {
     observer.disconnect();
+    document.removeEventListener("visibilitychange", scheduleScan);
+    for (const host of insertedHosts) host.remove();
+    insertedHosts.clear();
     window.removeEventListener("popstate", scheduleScan);
     window.removeEventListener("yt-navigate-finish", scheduleScan);
     window.clearInterval(urlPoll);
@@ -760,7 +778,13 @@ export function resolvePostUrlFromMediaElement(mediaEl: Element): string | null 
           if (viaAdapter) return viaAdapter;
         }
         const link = scope.querySelector<HTMLAnchorElement>(POST_LINK_SELECTORS);
-        return link?.href ?? null;
+        if (!link) return null;
+        try {
+          const target = new URL(link.href);
+          return adapter.matchHost(target.hostname) && adapter.isMediaPageUrl(target) ? target.href : null;
+        } catch {
+          return null;
+        }
       });
       return fromScope ?? resolveCurrentPageMediaUrl();
     }
@@ -821,7 +845,7 @@ export function getVisibleElementRect(el: Element): DOMRect {
   }
 
   if (right <= left || bottom <= top) {
-    return raw;
+    return makeDomRect(left, top, left, top);
   }
   return makeDomRect(left, top, right, bottom);
 }
@@ -861,6 +885,19 @@ export function collectAllDocumentVideos(
  * while setting `<video>` to `opacity: 0`. Checking whether a visible `<canvas>` covers the
  * transparent `<video>` ensures TikTok's canvas-rendered player is always detected.
  */
+let cachedVideos: HTMLVideoElement[] = [];
+let videosCachedAt = -Infinity;
+
+function getDocumentVideos(useCache: boolean): HTMLVideoElement[] {
+  if (!useCache) return collectAllDocumentVideos();
+  const now = performance.now();
+  if (now - videosCachedAt >= 250) {
+    cachedVideos = collectAllDocumentVideos();
+    videosCachedAt = now;
+  }
+  return cachedVideos.filter((video) => video.isConnected);
+}
+
 function isPaintedOverByCanvas(video: HTMLVideoElement, videoRect: DOMRect): boolean {
   let parent = video.parentElement;
   for (let i = 0; i < 4 && parent; i++, parent = parent.parentElement) {
@@ -930,13 +967,7 @@ export function getVideoQualityHint(video: HTMLVideoElement): string | undefined
   const h = video.videoHeight || 0;
   if (w === 0 || h === 0) return undefined;
   const shortSide = Math.min(w, h);
-  if (shortSide >= 2160) return "4K";
-  if (shortSide >= 1440) return "1440p";
-  if (shortSide >= 1080) return "1080p";
-  if (shortSide >= 720) return "720p";
-  if (shortSide >= 480) return "480p";
-  if (shortSide >= 240) return "360p";
-  return undefined;
+  return `${shortSide}p`;
 }
 
 function resolveVisualPlayerFrame(video: HTMLVideoElement, rawVideoRect: DOMRect): {
@@ -1047,31 +1078,34 @@ function isDecorativeOrAvatarImage(img: HTMLImageElement, rect: DOMRect): boolea
   return false;
 }
 
-function detectMultiImageGalleryContext(img: Element): boolean {
-  const scope = img.closest(
-    'article, [data-testid="tweet"], shreddit-gallery, [data-e2e="browse-video"], [data-testid="post-container"]',
+/** Gallery detection is scoped to a single post, never the entire feed. */
+export function detectMultiImageGalleryContext(img: Element): boolean {
+  const explicitGallery = img.closest(
+    'shreddit-gallery, [aria-roledescription="carousel"], [data-testid="carousel"], [data-e2e="photo-mode"]',
   );
+  if (explicitGallery) return true;
+  const scope = img.closest(SINGLE_POST_CARD_SELECTOR);
   if (!scope) return false;
-  if (scope.tagName.toLowerCase() === "shreddit-gallery") return true;
   if (scope.querySelectorAll('[data-testid="tweetPhoto"]').length > 1) return true;
-  // Count distinct large post images in the card
-  let largeImgs = 0;
+  if (scope.querySelector('shreddit-gallery, [aria-roledescription="carousel"], [data-e2e="photo-mode"]')) return true;
+
+  // Hidden carousel slides often have zero layout size. Use intrinsic dimensions as well.
+  const assets = new Set<string>();
   for (const candidate of scope.querySelectorAll("img")) {
-    const r = candidate.getBoundingClientRect();
-    if (r.width >= 160 && r.height >= 160) {
-      largeImgs++;
-      if (largeImgs > 1) return true;
-    }
+    const src = candidate.currentSrc || candidate.src;
+    if (!src || /profile_images\/|avatar|emoji|\.svg(?:[?#]|$)/i.test(src)) continue;
+    if (candidate.closest('header, nav, [role="navigation"], [role="banner"]')) continue;
+    const rect = candidate.getBoundingClientRect();
+    const width = Math.max(rect.width, candidate.naturalWidth, candidate.width);
+    const height = Math.max(rect.height, candidate.naturalHeight, candidate.height);
+    if (width < 160 || height < 160) continue;
+    const asset = extractBestImageAssetUrl(candidate) ?? src;
+    assets.add(asset);
+    if (assets.size > 1) return true;
   }
-  // Instagram / TikTok carousel next/prev buttons inside the post article
-  if (
-    scope.querySelector(
-      'button[aria-label*="Next"], button[aria-label*="Próximo"], button[aria-label*="Go to next"], [class*="swiper-pagination"]',
-    )
-  ) {
-    return true;
-  }
-  return false;
+  return Boolean(scope.querySelector(
+    'button[aria-label*="Next slide" i], button[aria-label*="Next photo" i], button[aria-label="Next" i], button[aria-label*="Próximo" i], button[aria-label*="Go to next" i], [class*="swiper-pagination"]',
+  ));
 }
 
 /**
@@ -1082,12 +1116,13 @@ export function detectHoveredMediaAtPoint(
   clientX: number,
   clientY: number,
   eventTarget: EventTarget | null,
+  useCache = false,
 ): HoveredMediaTarget | null {
   if (typeof document !== "undefined" && document.fullscreenElement) {
     return null;
   }
 
-  const videos = collectAllDocumentVideos();
+  const videos = getDocumentVideos(useCache);
   let bestVideo: { video: HTMLVideoElement; rect: DOMRect; area: number } | null = null;
 
   for (const vid of videos) {
@@ -1239,12 +1274,12 @@ export function detectHoveredMediaAtPoint(
  * Crucial for vertical scroll feeds like TikTok For You, YouTube Shorts, and Instagram Reels
  * where users scroll with mouse wheel / arrow keys without moving the cursor.
  */
-export function detectActiveViewportVideo(): HoveredMediaTarget | null {
+export function detectActiveViewportVideo(useCache = false): HoveredMediaTarget | null {
   if (typeof document !== "undefined" && document.fullscreenElement) {
     return null;
   }
 
-  const videos = collectAllDocumentVideos();
+  const videos = getDocumentVideos(useCache);
   const vpCenterX = window.innerWidth / 2;
   const vpCenterY = window.innerHeight / 2;
 

@@ -5,6 +5,7 @@ import { TRANSLATIONS } from "../src/i18n/translations";
 import { prepareShadowDomStyles } from "../src/core/shadowStyles";
 import {
   detectHoveredMediaAtPoint,
+  detectMultiImageGalleryContext,
   detectPlatformForHost,
   extractBestImageAssetUrl,
   getVideoQualityHint,
@@ -348,5 +349,32 @@ describe("SocialDL Userscript Core & Platform Adapters", () => {
     expect(vidHit?.kind).toBe("video");
     expect(vidHit?.rect.width).toBe(286);
     expect(vidHit?.rect.top).toBe(500);
+  });
+});
+
+ describe("Gallery and native resolution regression tests", () => {
+  it("recognizes hidden X gallery images without counting a profile avatar", () => {
+    document.body.innerHTML = `<article data-testid="tweet">
+      <img id="avatar" src="https://pbs.twimg.com/profile_images/avatar.jpg" width="200" height="200">
+      <img id="first" src="https://pbs.twimg.com/media/first.jpg" width="640" height="480">
+      <img src="https://pbs.twimg.com/media/second.jpg" width="640" height="480" style="display:none">
+    </article>`;
+    const first = document.getElementById("first")!;
+    expect(detectMultiImageGalleryContext(first)).toBe(true);
+    first.parentElement!.lastElementChild!.remove();
+    expect(detectMultiImageGalleryContext(first)).toBe(false);
+  });
+  it("recognizes an explicit Reddit gallery and does not combine separate feed posts", () => {
+    document.body.innerHTML = `<shreddit-post><shreddit-gallery><img id="reddit"></shreddit-gallery></shreddit-post>
+      <article><img id="a" src="https://example.com/a.jpg" width="600" height="600"></article>
+      <article><img src="https://example.com/b.jpg" width="600" height="600"></article>`;
+    expect(detectMultiImageGalleryContext(document.getElementById("reddit")!)).toBe(true);
+    expect(detectMultiImageGalleryContext(document.getElementById("a")!)).toBe(false);
+  });
+  it("reports nonstandard native video resolutions without rounding down", () => {
+    const video = document.createElement("video");
+    Object.defineProperty(video, "videoWidth", { value: 960 });
+    Object.defineProperty(video, "videoHeight", { value: 540 });
+    expect(getVideoQualityHint(video)).toBe("540p");
   });
 });

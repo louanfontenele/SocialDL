@@ -165,7 +165,13 @@ impl DownloadEngine for GalleryDlEngine {
                 retryable: false,
             })?;
 
-        Ok(parse_gallerydl_json(url, &root))
+        let inspection = parse_gallerydl_json(url, &root);
+        if inspection.gallery_items.is_empty() {
+            return Err(SocialDlError::Validation(
+                "gallery-dl did not return any media items".into(),
+            ));
+        }
+        Ok(inspection)
     }
 
     async fn download(

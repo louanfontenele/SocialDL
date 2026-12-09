@@ -5,6 +5,7 @@ import type {
   DependencyInfo,
   DiagnosticReport,
   DownloadPreferences,
+  DownloadMode,
   DownloadTask,
   ErrorExplanation,
   HistoryRecord,
@@ -258,8 +259,9 @@ export class LocalBridgeClient {
     return this.request("GET", "/api/v1/capabilities");
   }
 
-  async inspectMedia(url: string): Promise<MediaInspection> {
-    const key = url.trim();
+  async inspectMedia(url: string, mode: DownloadMode = "auto"): Promise<MediaInspection> {
+    const target = url.trim();
+    const key = `${mode}|${target}`;
     const cached = this.inspectCache.get(key);
     if (cached && Date.now() - cached.ts < INSPECT_CACHE_TTL_MS) {
       return cached.data;
@@ -273,9 +275,9 @@ export class LocalBridgeClient {
     const promise = this.request<MediaInspection>(
       "POST",
       "/api/v1/media/inspect",
-      { url: key },
+      { url: target, mode },
       true,
-      55_000,
+      100_000,
     )
       .then((data) => {
         if (this.inspectCache.size >= 50) {

@@ -58,16 +58,12 @@ impl EngineRouter {
             return vec![EngineKind::Mock];
         }
 
-        let has_gallerydl = self
-            .deps
-            .resolve_binary_path("gallery-dl", config)
-            .await
-            .is_ok();
-        let has_ytdlp = self
-            .deps
-            .resolve_binary_path("yt-dlp", config)
-            .await
-            .is_ok();
+        let (gallerydl, ytdlp) = tokio::join!(
+            self.deps.resolve_binary_path("gallery-dl", config),
+            self.deps.resolve_binary_path("yt-dlp", config),
+        );
+        let has_gallerydl = gallerydl.is_ok();
+        let has_ytdlp = ytdlp.is_ok();
 
         let mut order = Vec::new();
 
@@ -117,13 +113,20 @@ impl EngineRouter {
         url: &ValidatedMediaUrl,
         config: &AppConfig,
     ) -> Result<MediaInspection, SocialDlError> {
+        self.inspect_with_mode(url, config, DownloadMode::Auto).await
+    }
+
+    pub async fn inspect_with_mode(
+        &self,
+        url: &ValidatedMediaUrl,
+        config: &AppConfig,
+        mode: DownloadMode,
+    ) -> Result<MediaInspection, SocialDlError> {
         if let Some(ref mock) = self.mock_override {
             return mock.inspect(url, config).await;
         }
 
-        let order = self
-            .select_engine_order(url, DownloadMode::Auto, config)
-            .await;
+        let order = self.select_engine_order(url, mode, config).await;
         let mut auth_err: Option<SocialDlError> = None;
         let mut last_err = None;
 
@@ -193,7 +196,7 @@ impl EngineRouter {
         // Verified social CDN fallback for hovered high-res images when extractor requires cookies or lacks gallery support
         if matches!(
             ctx.preferences.mode,
-            DownloadMode::Image | DownloadMode::Gallery
+            DownloadMode::Image
         ) && let Some(ref cdn_raw) = ctx.fallback_media_url
             && let Ok(cdn_url) =
                 socialdl_core::platforms::PlatformRegistry::validate_social_cdn_asset_url(

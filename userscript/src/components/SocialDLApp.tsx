@@ -398,7 +398,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   );
 
   const handleOpenInspector = useCallback(
-    async (targetUrl: string) => {
+    async (targetUrl: string, mode: DownloadMode = "auto") => {
       if (!targetUrl.trim()) return;
       if (!(await ensurePairedAndReady())) return;
       setBannerError(null);
@@ -406,7 +406,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       setInspectLoading(true);
       setInspectOpen(true);
       try {
-        const result = await client.inspectMedia(targetUrl.trim());
+        const result = await client.inspectMedia(targetUrl.trim(), mode);
         setInspection(result);
       } catch (err) {
         setInspectOpen(false);
@@ -429,7 +429,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
             message: msg,
             component: "Media Inspector",
             possible_cause: isTimeout
-              ? "yt-dlp took longer than 55 seconds to inspect this post (common on cold PyInstaller start or rate-limited posts)."
+              ? "The extractor timed out (cold starts or rate-limited posts may take longer)."
               : `SocialDL Rust Bridge did not respond on 127.0.0.1:${client.getPort()}.`,
             remediation: isTimeout
               ? "Retry inspection (cached dependencies will respond faster) or import cookies.txt in Settings for X/Twitter."
@@ -634,7 +634,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
           handleSubmitDownload(url, prefs, undefined, fallbackUrl)
         }
         onFetchInspection={handleFetchInspection}
-        onInspect={(url) => void handleOpenInspector(url)}
+        onInspect={(url, mode) => void handleOpenInspector(url, mode)}
         t={t}
       />
 
