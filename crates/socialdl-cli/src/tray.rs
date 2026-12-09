@@ -1,12 +1,293 @@
 use socialdl_core::config::{AppConfig, AppDirectories};
 use socialdl_core::error::SocialDlError;
+use socialdl_core::models::DependencyInfo;
 use socialdl_core::storage::Storage;
+use socialdl_engines::deps::{DependencyManager, can_install_portable_asset};
 use socialdl_server::run_bridge_server;
 use socialdl_server::system::{
     SingleInstanceGuard, is_autostart_enabled, open_path_in_os, set_autostart_enabled,
 };
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+pub const TRAY_DEP_TOOLS: [&str; 5] = ["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"];
+
+#[derive(Debug, Clone)]
+struct TrayDepSnapshot {
+    name: String,
+    available: bool,
+    version: Option<String>,
+    update_available: Option<String>,
+    busy_stage: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+enum TrayDepAction {
+    Discover,
+    CheckUpdates,
+    InstallOrUpdate(String),
+    InstallOrUpdateAll,
+}
+
+fn initial_dep_snapshots() -> Vec<TrayDepSnapshot> {
+    TRAY_DEP_TOOLS
+        .iter()
+        .map(|name| TrayDepSnapshot {
+            name: (*name).to_string(),
+            available: false,
+            version: None,
+            update_available: None,
+            busy_stage: Some("Checking...".to_string()),
+        })
+        .collect()
+}
+
+fn snapshots_from_infos(infos: &[DependencyInfo]) -> Vec<TrayDepSnapshot> {
+    TRAY_DEP_TOOLS
+        .iter()
+        .map(|name| {
+            if let Some(info) = infos.iter().find(|d| d.name == *name) {
+                TrayDepSnapshot {
+                    name: info.name.clone(),
+                    available: info.available,
+                    version: info.version.clone(),
+                    update_available: info.update_available.clone(),
+                    busy_stage: None,
+                }
+            } else {
+                TrayDepSnapshot {
+                    name: (*name).to_string(),
+                    available: false,
+                    version: None,
+                    update_available: None,
+                    busy_stage: None,
+                }
+            }
+        })
+        .collect()
+}
+
+fn format_dep_menu_label(snap: &TrayDepSnapshot) -> String {
+    if let Some(ref stage) = snap.busy_stage {
+        return format!("{}: {stage}", snap.name);
+    }
+
+    let auto_supported = can_install_portable_asset(&snap.name);
+    if snap.available {
+        let ver = snap
+            .version
+            .as_deref()
+            .map(|v| format!("v{}", v.trim_start_matches('v')))
+            .unwrap_or_else(|| "installed".to_string());
+
+        if let Some(ref latest) = snap.update_available {
+            let latest_clean = latest.trim_start_matches('v');
+            if auto_supported {
+                format!("{}: {ver} -> v{latest_clean} - Click to Update", snap.name)
+            } else {
+                format!("{}: {ver} -> v{latest_clean} (Update Available)", snap.name)
+            }
+        } else if auto_supported {
+            format!("{}: {ver} [OK] - Update / Reinstall", snap.name)
+        } else {
+            format!("{}: {ver} [OK]", snap.name)
+        }
+    } else if auto_supported {
+        format!("{}: Missing - Click to Install", snap.name)
+    } else {
+        format!("{}: Missing - Click for Install Guide", snap.name)
+    }
+}
+
+/// Win32 native menus interpret a single `&` as an accelerator mnemonic and hide it;
+/// escape `&` as `&&` on Windows while keeping macOS and Linux labels literal.
+fn escape_tray_label(label: &str) -> String {
+    #[cfg(target_os = "windows")]
+    {
+        label.replace('&', "&&")
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        label.to_string()
+    }
+}
+
+fn mark_tool_busy(snaps: &mut [TrayDepSnapshot], tool: &str, stage: &str) {
+    for snap in snaps.iter_mut() {
+        let affected = snap.name == tool
+            || ((tool == "ffmpeg" || tool == "ffprobe")
+                && (snap.name == "ffmpeg" || snap.name == "ffprobe"));
+        if affected {
+            snap.busy_stage = Some(stage.to_string());
+        }
+    }
+}
+
+async fn execute_dep_action<F>(
+    dirs: &AppDirectories,
+    fallback_cfg: &AppConfig,
+    action: TrayDepAction,
+    mut on_snapshot: F,
+) where
+    F: FnMut(Vec<TrayDepSnapshot>) + Send,
+{
+    let cfg = AppConfig::load_or_create(dirs).unwrap_or_else(|_| fallback_cfg.clone());
+    let deps_mgr = match DependencyManager::new(dirs.clone()) {
+        Ok(m) => m,
+        Err(err) => {
+            let exp = err.explain();
+            notify_tray_message(
+                "SocialDL Dependencies",
+                &format!("{}\n\nHow to fix: {}", exp.message, exp.remediation),
+            );
+            return;
+        }
+    };
+
+    match action {
+        TrayDepAction::Discover => {
+            let infos = deps_mgr.discover_all(&cfg).await;
+            on_snapshot(snapshots_from_infos(&infos));
+        }
+        TrayDepAction::CheckUpdates => {
+            let mut busy = snapshots_from_infos(&deps_mgr.discover_all(&cfg).await);
+            for s in &mut busy {
+                s.busy_stage = Some("Checking for updates...".to_string());
+            }
+            on_snapshot(busy);
+
+            let infos = deps_mgr.discover_with_updates(&cfg).await;
+            let snaps = snapshots_from_infos(&infos);
+            let outdated: Vec<String> = snaps
+                .iter()
+                .filter_map(|s| {
+                    s.update_available
+                        .as_ref()
+                        .map(|lat| format!("{} (v{})", s.name, lat.trim_start_matches('v')))
+                })
+                .collect();
+            let missing: Vec<String> = snaps
+                .iter()
+                .filter(|s| !s.available)
+                .map(|s| s.name.clone())
+                .collect();
+            on_snapshot(snaps);
+
+            let mut lines = Vec::new();
+            if outdated.is_empty() {
+                lines.push("All installed dependencies are up to date.".to_string());
+            } else {
+                lines.push(format!("Updates available: {}", outdated.join(", ")));
+            }
+            if !missing.is_empty() {
+                lines.push(format!("Missing tools: {}", missing.join(", ")));
+            }
+            notify_tray_message("SocialDL Dependency Check", &lines.join("\n"));
+        }
+        TrayDepAction::InstallOrUpdate(tool) => {
+            let mut snaps = snapshots_from_infos(&deps_mgr.discover_all(&cfg).await);
+            mark_tool_busy(&mut snaps, &tool, "Preparing...");
+            on_snapshot(snaps.clone());
+
+            let res = deps_mgr
+                .install_or_update(&tool, cfg.dependencies.update_channel, |stage, pct| {
+                    let progress_text = match pct {
+                        Some(p) => format!("{stage} ({p:.0}%)"),
+                        None => stage.to_string(),
+                    };
+                    mark_tool_busy(&mut snaps, &tool, &progress_text);
+                    on_snapshot(snaps.clone());
+                })
+                .await;
+
+            let fresh = snapshots_from_infos(&deps_mgr.discover_all(&cfg).await);
+            on_snapshot(fresh);
+
+            match res {
+                Ok(installed) => {
+                    notify_tray_message(
+                        "SocialDL Dependencies",
+                        &format!(
+                            "Installed / updated {} v{} (SHA-256 verified).\n\nPath: {}",
+                            installed.tool, installed.version, installed.installed_path
+                        ),
+                    );
+                }
+                Err(err) => {
+                    let exp = err.explain();
+                    notify_tray_message(
+                        "SocialDL Dependencies",
+                        &format!(
+                            "Could not install/update {tool}:\n{}\n\nHow to fix: {}",
+                            exp.message, exp.remediation
+                        ),
+                    );
+                }
+            }
+        }
+        TrayDepAction::InstallOrUpdateAll => {
+            let mut snaps = snapshots_from_infos(&deps_mgr.discover_with_updates(&cfg).await);
+            let targets: Vec<String> = ["yt-dlp", "ffmpeg", "gallery-dl", "deno"]
+                .iter()
+                .filter(|&&name| can_install_portable_asset(name))
+                .filter(|&&name| {
+                    snaps
+                        .iter()
+                        .find(|s| s.name == name)
+                        .map(|s| !s.available || s.update_available.is_some())
+                        .unwrap_or(true)
+                })
+                .map(|&name| name.to_string())
+                .collect();
+
+            if targets.is_empty() {
+                on_snapshot(snaps);
+                notify_tray_message(
+                    "SocialDL Dependencies",
+                    "All portable dependencies are already installed and up to date.",
+                );
+                return;
+            }
+
+            let mut succeeded = Vec::new();
+            let mut failed = Vec::new();
+
+            for tool in targets {
+                mark_tool_busy(&mut snaps, &tool, "Preparing...");
+                on_snapshot(snaps.clone());
+
+                let res = deps_mgr
+                    .install_or_update(&tool, cfg.dependencies.update_channel, |stage, pct| {
+                        let progress_text = match pct {
+                            Some(p) => format!("{stage} ({p:.0}%)"),
+                            None => stage.to_string(),
+                        };
+                        mark_tool_busy(&mut snaps, &tool, &progress_text);
+                        on_snapshot(snaps.clone());
+                    })
+                    .await;
+
+                match res {
+                    Ok(done) => succeeded.push(format!("{} v{}", done.tool, done.version)),
+                    Err(err) => failed.push(format!("{tool}: {}", err.explain().message)),
+                }
+
+                snaps = snapshots_from_infos(&deps_mgr.discover_all(&cfg).await);
+                on_snapshot(snaps.clone());
+            }
+
+            let mut msg_parts = Vec::new();
+            if !succeeded.is_empty() {
+                msg_parts.push(format!("Installed / Updated: {}", succeeded.join(", ")));
+            }
+            if !failed.is_empty() {
+                msg_parts.push(format!("Failed:\n- {}", failed.join("\n- ")));
+            }
+            notify_tray_message("SocialDL Dependencies", &msg_parts.join("\n\n"));
+        }
+    }
+}
 
 /// Procedurally renders a crisp 32x32 anti-aliased RGBA SocialDL badge icon
 /// (blue-indigo rounded square with white downward download arrow and tray bar).
@@ -44,7 +325,7 @@ pub fn generate_socialdl_rgba_icon() -> (Vec<u8>, u32, u32) {
             }
 
             // White download glyph:
-            // 1) Vertical arrow shaft: x in [14.2, 17.8], y in [7.0, 18.0]
+            // 1) Vertical arrow shaft: x in [14.2, 17.8], y in [7.0, 18.2]
             let in_shaft = (14.2..=17.8).contains(&fx) && (7.0..=18.2).contains(&fy);
             // 2) Downward chevron head: tip at (16.0, 21.5), y in [14.5, 21.5]
             let dy_tip = 21.5 - fy;
@@ -218,7 +499,7 @@ fn copy_text_to_clipboard(text: &str) {
     }
 }
 
-fn notify_pairing_code(code: &str) {
+fn notify_tray_message(title: &str, body: &str) {
     #[cfg(target_os = "windows")]
     {
         use std::ffi::c_void;
@@ -238,16 +519,14 @@ fn notify_pairing_code(code: &str) {
             ) -> i32;
         }
 
-        let msg = format!(
-            "New SocialDL Pairing Code (copied to clipboard):\n\n    {code}\n\nPaste this code into SocialDL in your browser (valid for 10 minutes)."
-        );
-        let title = "SocialDL Local Bridge";
+        let msg_owned = body.to_string();
+        let title_owned = title.to_string();
         std::thread::spawn(move || {
-            let w_msg: Vec<u16> = std::ffi::OsStr::new(&msg)
+            let w_msg: Vec<u16> = std::ffi::OsStr::new(&msg_owned)
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let w_title: Vec<u16> = std::ffi::OsStr::new(title)
+            let w_title: Vec<u16> = std::ffi::OsStr::new(&title_owned)
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
@@ -264,8 +543,15 @@ fn notify_pairing_code(code: &str) {
 
     #[cfg(target_os = "macos")]
     {
+        let esc = |s: &str| {
+            s.replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', " ")
+        };
         let script = format!(
-            "display notification \"Pairing code {code} copied to clipboard\" with title \"SocialDL Bridge\""
+            "display notification \"{}\" with title \"{}\"",
+            esc(body),
+            esc(title)
         );
         let _ = std::process::Command::new("/usr/bin/osascript")
             .args(["-e", &script])
@@ -274,11 +560,17 @@ fn notify_pairing_code(code: &str) {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
-        let body = format!("Pairing code {code} copied to clipboard.");
         let _ = std::process::Command::new("notify-send")
-            .args(["SocialDL Bridge", &body])
+            .args([title, body])
             .spawn();
     }
+}
+
+fn notify_pairing_code(code: &str) {
+    let msg = format!(
+        "New SocialDL Pairing Code (copied to clipboard):\n\n    {code}\n\nPaste this code into SocialDL in your browser (valid for 10 minutes)."
+    );
+    notify_tray_message("SocialDL Local Bridge", &msg);
 }
 
 /// On Windows, hides/detaches the console window when `socialdl tray` is invoked or when
@@ -353,7 +645,7 @@ fn run_windows_tray_daemon(
     storage: Arc<Storage>,
     force_detach_console: bool,
 ) -> Result<(), SocialDlError> {
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
     detach_windows_console_for_tray(force_detach_console);
@@ -372,6 +664,11 @@ fn run_windows_tray_daemon(
         l_param: isize,
         time: u32,
         pt: WinPoint,
+    }
+
+    enum TrayDepUiUpdate {
+        Snapshots(Vec<TrayDepSnapshot>),
+        Busy(bool),
     }
 
     const WM_QUIT: u32 = 0x0012;
@@ -404,16 +701,33 @@ fn run_windows_tray_daemon(
 
     let menu = Menu::new();
     let header_item = MenuItem::new(
-        format!(
+        escape_tray_label(&format!(
             "SocialDL Bridge v{} (127.0.0.1:{port})",
             env!("CARGO_PKG_VERSION")
-        ),
+        )),
         false,
         None,
     );
-    // Win32 native menus treat a single '&' as an underline mnemonic accelerator; escape as '&&'
-    let pair_item = MenuItem::new("Generate && Copy Pairing Code", true, None);
+    let pair_item = MenuItem::new(escape_tray_label("Generate & Copy Pairing Code"), true, None);
     let open_dir_item = MenuItem::new("Open Downloads Folder", true, None);
+
+    // Dependencies submenu showing yt-dlp, ffmpeg, ffprobe, gallery-dl, and deno with live install/update actions
+    let deps_submenu = Submenu::new("Dependencies", true);
+    let initial_snaps = initial_dep_snapshots();
+    let mut dep_items: Vec<(String, MenuItem, tray_icon::menu::MenuId)> =
+        Vec::with_capacity(initial_snaps.len());
+    for snap in &initial_snaps {
+        let item = MenuItem::new(escape_tray_label(&format_dep_menu_label(snap)), true, None);
+        let id = item.id().clone();
+        let _ = deps_submenu.append(&item);
+        dep_items.push((snap.name.clone(), item, id));
+    }
+    let _ = deps_submenu.append(&PredefinedMenuItem::separator());
+    let check_deps_item = MenuItem::new("Check for Dependency Updates", true, None);
+    let install_all_deps_item = MenuItem::new("Install / Update All Dependencies", true, None);
+    let _ = deps_submenu.append(&check_deps_item);
+    let _ = deps_submenu.append(&install_all_deps_item);
+
     let autostart_item = CheckMenuItem::new(
         "Start Automatically at Login",
         true,
@@ -426,12 +740,15 @@ fn run_windows_tray_daemon(
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&pair_item);
     let _ = menu.append(&open_dir_item);
+    let _ = menu.append(&deps_submenu);
     let _ = menu.append(&autostart_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit_item);
 
     let pair_id = pair_item.id().clone();
     let open_id = open_dir_item.id().clone();
+    let check_deps_id = check_deps_item.id().clone();
+    let install_all_deps_id = install_all_deps_item.id().clone();
     let autostart_id = autostart_item.id().clone();
     let quit_id = quit_item.id().clone();
 
@@ -462,6 +779,48 @@ fn run_windows_tray_daemon(
             open_downloads_dir_action(&dl_dir_for_click);
         }
     }));
+
+    let (dep_ui_tx, dep_ui_rx) = std::sync::mpsc::channel::<TrayDepUiUpdate>();
+    let dep_busy = Arc::new(AtomicBool::new(false));
+
+    let spawn_dep_job = |action: TrayDepAction| {
+        if dep_busy.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let ui_tx = dep_ui_tx.clone();
+        let busy_flag = Arc::clone(&dep_busy);
+        let dirs_job = dirs.clone();
+        let cfg_job = config.clone();
+        let _ = ui_tx.send(TrayDepUiUpdate::Busy(true));
+        unsafe {
+            let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
+        }
+
+        let _ = std::thread::Builder::new()
+            .name("socialdl-tray-deps".into())
+            .spawn(move || {
+                if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    let tx_prog = ui_tx.clone();
+                    rt.block_on(execute_dep_action(&dirs_job, &cfg_job, action, move |snaps| {
+                        let _ = tx_prog.send(TrayDepUiUpdate::Snapshots(snaps));
+                        unsafe {
+                            let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
+                        }
+                    }));
+                }
+                busy_flag.store(false, Ordering::SeqCst);
+                let _ = ui_tx.send(TrayDepUiUpdate::Busy(false));
+                unsafe {
+                    let _ = PostThreadMessageW(main_tid, WM_APP_TRAY_WAKE, 0, 0);
+                }
+            });
+    };
+
+    // Populate live dependency statuses right after tray creation without blocking startup
+    spawn_dep_job(TrayDepAction::Discover);
 
     // Run async loopback server on background Tokio runtime; post WM_QUIT when server terminates
     let dirs_srv = dirs.clone();
@@ -497,18 +856,47 @@ fn run_windows_tray_daemon(
             }
         })?;
 
-    // Native zero-CPU Win32 message loop
+    // Native zero-CPU Win32 message loop (all muda MenuItem updates happen strictly on this UI thread)
     unsafe {
         let mut msg: WinMsg = std::mem::zeroed();
         while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
             let _ = TranslateMessage(&msg);
             let _ = DispatchMessageW(&msg);
 
+            while let Ok(update) = dep_ui_rx.try_recv() {
+                match update {
+                    TrayDepUiUpdate::Snapshots(snaps) => {
+                        for snap in &snaps {
+                            if let Some((_, item, _)) =
+                                dep_items.iter().find(|(n, _, _)| n == &snap.name)
+                            {
+                                item.set_text(escape_tray_label(&format_dep_menu_label(snap)));
+                            }
+                        }
+                    }
+                    TrayDepUiUpdate::Busy(is_busy) => {
+                        for (_, item, _) in &dep_items {
+                            item.set_enabled(!is_busy);
+                        }
+                        check_deps_item.set_enabled(!is_busy);
+                        install_all_deps_item.set_enabled(!is_busy);
+                    }
+                }
+            }
+
             while let Ok(id) = menu_rx.try_recv() {
                 if id == pair_id {
                     let _ = issue_and_copy_pairing_code(&storage);
                 } else if id == open_id {
                     open_downloads_dir_action(&dl_dir);
+                } else if id == check_deps_id {
+                    spawn_dep_job(TrayDepAction::CheckUpdates);
+                } else if id == install_all_deps_id {
+                    spawn_dep_job(TrayDepAction::InstallOrUpdateAll);
+                } else if let Some((tool_name, _, _)) =
+                    dep_items.iter().find(|(_, _, item_id)| *item_id == id)
+                {
+                    spawn_dep_job(TrayDepAction::InstallOrUpdate(tool_name.clone()));
                 } else if id == autostart_id {
                     let next = !is_autostart_enabled();
                     let _ = set_autostart_enabled(next);
@@ -537,7 +925,7 @@ fn run_macos_tray_daemon(
 ) -> Result<(), SocialDlError> {
     use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
     use objc2_foundation::MainThreadMarker;
-    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
+    use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
     use tray_icon::{Icon, TrayIconBuilder};
 
     let Some(mtm) = MainThreadMarker::new() else {
@@ -554,6 +942,17 @@ fn run_macos_tray_daemon(
     let port = config.network.port;
     let dl_dir = config.paths.download_dir.clone();
 
+    // Perform initial dependency discovery before building the AppKit menu so real versions appear immediately
+    let initial_snaps = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()
+        .and_then(|rt| {
+            let mgr = DependencyManager::new(dirs.clone()).ok()?;
+            Some(rt.block_on(async { snapshots_from_infos(&mgr.discover_all(&config).await) }))
+        })
+        .unwrap_or_else(initial_dep_snapshots);
+
     let (rgba, w, h) = generate_socialdl_rgba_icon();
     let icon = Icon::from_rgba(rgba, w, h)
         .map_err(|e| SocialDlError::Config(format!("Failed creating macOS menu bar icon: {e}")))?;
@@ -569,6 +968,22 @@ fn run_macos_tray_daemon(
     );
     let pair_item = MenuItem::new("Generate & Copy Pairing Code", true, None);
     let open_dir_item = MenuItem::new("Open Downloads Folder", true, None);
+
+    let deps_submenu = Submenu::new("Dependencies", true);
+    let mut dep_item_ids: Vec<(String, tray_icon::menu::MenuId)> =
+        Vec::with_capacity(initial_snaps.len());
+    for snap in &initial_snaps {
+        let item = MenuItem::new(format_dep_menu_label(snap), true, None);
+        let id = item.id().clone();
+        let _ = deps_submenu.append(&item);
+        dep_item_ids.push((snap.name.clone(), id));
+    }
+    let _ = deps_submenu.append(&PredefinedMenuItem::separator());
+    let check_deps_item = MenuItem::new("Check for Dependency Updates", true, None);
+    let install_all_deps_item = MenuItem::new("Install / Update All Dependencies", true, None);
+    let _ = deps_submenu.append(&check_deps_item);
+    let _ = deps_submenu.append(&install_all_deps_item);
+
     let autostart_item = CheckMenuItem::new(
         "Start Automatically at Login",
         true,
@@ -581,12 +996,15 @@ fn run_macos_tray_daemon(
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&pair_item);
     let _ = menu.append(&open_dir_item);
+    let _ = menu.append(&deps_submenu);
     let _ = menu.append(&autostart_item);
     let _ = menu.append(&PredefinedMenuItem::separator());
     let _ = menu.append(&quit_item);
 
     let pair_id = pair_item.id().clone();
     let open_id = open_dir_item.id().clone();
+    let check_deps_id = check_deps_item.id().clone();
+    let install_all_deps_id = install_all_deps_item.id().clone();
     let autostart_id = autostart_item.id().clone();
     let quit_id = quit_item.id().clone();
 
@@ -598,16 +1016,49 @@ fn run_macos_tray_daemon(
         .map_err(|e| SocialDlError::Config(format!("Failed initializing macOS status bar: {e}")))?;
 
     let dirs_menu = dirs.clone();
+    let cfg_menu = config.clone();
     let storage_menu = Arc::clone(&storage);
+    let dep_busy = Arc::new(AtomicBool::new(false));
+
+    // Only capture Send + Sync values (MenuId, Arc, PathBuf) in the macOS event handler
     MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+        let spawn_mac_dep = |action: TrayDepAction| {
+            if dep_busy.swap(true, Ordering::SeqCst) {
+                notify_tray_message(
+                    "SocialDL Dependencies",
+                    "A dependency check or installation is already in progress.",
+                );
+                return;
+            }
+            let dirs_job = dirs_menu.clone();
+            let cfg_job = cfg_menu.clone();
+            let busy_flag = Arc::clone(&dep_busy);
+            let _ = std::thread::Builder::new()
+                .name("socialdl-tray-deps".into())
+                .spawn(move || {
+                    if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    {
+                        rt.block_on(execute_dep_action(&dirs_job, &cfg_job, action, |_| {}));
+                    }
+                    busy_flag.store(false, Ordering::SeqCst);
+                });
+        };
+
         if event.id == pair_id {
             let _ = issue_and_copy_pairing_code(&storage_menu);
         } else if event.id == open_id {
             open_downloads_dir_action(&dl_dir);
+        } else if event.id == check_deps_id {
+            spawn_mac_dep(TrayDepAction::CheckUpdates);
+        } else if event.id == install_all_deps_id {
+            spawn_mac_dep(TrayDepAction::InstallOrUpdateAll);
+        } else if let Some((tool_name, _)) = dep_item_ids.iter().find(|(_, id)| *id == event.id) {
+            spawn_mac_dep(TrayDepAction::InstallOrUpdate(tool_name.clone()));
         } else if event.id == autostart_id {
             let next = !is_autostart_enabled();
             let _ = set_autostart_enabled(next);
-            autostart_item.set_checked(is_autostart_enabled());
         } else if event.id == quit_id {
             trigger_graceful_shutdown_sync(&dirs_menu, &storage_menu, port);
             std::process::exit(0);
@@ -638,6 +1089,9 @@ struct LinuxKsniTray {
     port: u16,
     autostart_checked: bool,
     argb_icon: ksni::Icon,
+    deps: Vec<TrayDepSnapshot>,
+    deps_busy: bool,
+    dep_cmd_tx: tokio::sync::mpsc::UnboundedSender<TrayDepAction>,
 }
 
 #[cfg(target_os = "linux")]
@@ -660,6 +1114,50 @@ impl ksni::Tray for LinuxKsniTray {
 
     fn menu(&self) -> Vec<ksni::MenuItem<Self>> {
         use ksni::menu::*;
+
+        let mut dep_submenu_items: Vec<ksni::MenuItem<Self>> = self
+            .deps
+            .iter()
+            .map(|snap| {
+                let tool_name = snap.name.clone();
+                StandardItem {
+                    label: format_dep_menu_label(snap),
+                    enabled: !self.deps_busy,
+                    activate: Box::new(move |this: &mut Self| {
+                        let _ = this
+                            .dep_cmd_tx
+                            .send(TrayDepAction::InstallOrUpdate(tool_name.clone()));
+                    }),
+                    ..Default::default()
+                }
+                .into()
+            })
+            .collect();
+
+        dep_submenu_items.push(ksni::MenuItem::Separator);
+        dep_submenu_items.push(
+            StandardItem {
+                label: "Check for Dependency Updates".into(),
+                enabled: !self.deps_busy,
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.dep_cmd_tx.send(TrayDepAction::CheckUpdates);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+        dep_submenu_items.push(
+            StandardItem {
+                label: "Install / Update All Dependencies".into(),
+                enabled: !self.deps_busy,
+                activate: Box::new(|this: &mut Self| {
+                    let _ = this.dep_cmd_tx.send(TrayDepAction::InstallOrUpdateAll);
+                }),
+                ..Default::default()
+            }
+            .into(),
+        );
+
         vec![
             StandardItem {
                 label: format!(
@@ -685,6 +1183,12 @@ impl ksni::Tray for LinuxKsniTray {
                 activate: Box::new(|this: &mut Self| {
                     open_downloads_dir_action(&this.download_dir);
                 }),
+                ..Default::default()
+            }
+            .into(),
+            SubMenu {
+                label: "Dependencies".into(),
+                submenu: dep_submenu_items,
                 ..Default::default()
             }
             .into(),
@@ -736,6 +1240,8 @@ fn run_linux_tray_daemon(
             for pixel in data.chunks_exact_mut(4) {
                 pixel.rotate_right(1); // RGBA -> ARGB32 network byte order for StatusNotifierItem
             }
+            let (dep_cmd_tx, mut dep_cmd_rx) =
+                tokio::sync::mpsc::unbounded_channel::<TrayDepAction>();
             let tray = LinuxKsniTray {
                 dirs: dirs.clone(),
                 storage: Arc::clone(&storage),
@@ -747,12 +1253,93 @@ fn run_linux_tray_daemon(
                     height: h as i32,
                     data,
                 },
+                deps: initial_dep_snapshots(),
+                deps_busy: false,
+                dep_cmd_tx: dep_cmd_tx.clone(),
             };
-            tray.spawn().await.ok()
+            let handle_opt = tray.spawn().await.ok();
+            if let Some(ref handle) = handle_opt {
+                let h_bg = handle.clone();
+                let dirs_bg = dirs.clone();
+                let cfg_bg = config.clone();
+                let _ = dep_cmd_tx.send(TrayDepAction::Discover);
+
+                tokio::spawn(async move {
+                    let dep_busy = AtomicBool::new(false);
+                    while let Some(action) = dep_cmd_rx.recv().await {
+                        if dep_busy.swap(true, Ordering::SeqCst) {
+                            continue;
+                        }
+                        let _ = h_bg.update(|t| t.deps_busy = true).await;
+
+                        let (snap_tx, mut snap_rx) =
+                            tokio::sync::mpsc::unbounded_channel::<Vec<TrayDepSnapshot>>();
+                        let h_snap = h_bg.clone();
+                        let updater = tokio::spawn(async move {
+                            while let Some(snaps) = snap_rx.recv().await {
+                                let _ = h_snap.update(move |t| t.deps = snaps).await;
+                            }
+                        });
+
+                        execute_dep_action(&dirs_bg, &cfg_bg, action, |snaps| {
+                            let _ = snap_tx.send(snaps);
+                        })
+                        .await;
+                        drop(snap_tx);
+                        let _ = updater.await;
+
+                        dep_busy.store(false, Ordering::SeqCst);
+                        let _ = h_bg.update(|t| t.deps_busy = false).await;
+                    }
+                });
+            }
+            handle_opt
         } else {
             None
         };
 
         run_bridge_server(dirs, config, storage, false).await
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_tray_dependency_menu_labels_and_order() {
+        let init = initial_dep_snapshots();
+        let names: Vec<&str> = init.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["yt-dlp", "ffmpeg", "ffprobe", "gallery-dl", "deno"]);
+        assert_eq!(format_dep_menu_label(&init[0]), "yt-dlp: Checking...");
+
+        let outdated = TrayDepSnapshot {
+            name: "yt-dlp".into(),
+            available: true,
+            version: Some("2025.10.01".into()),
+            update_available: Some("2025.12.08".into()),
+            busy_stage: None,
+        };
+        let label = format_dep_menu_label(&outdated);
+        assert!(label.contains("v2025.10.01 -> v2025.12.08"), "{label}");
+
+        let missing = TrayDepSnapshot {
+            name: "deno".into(),
+            available: false,
+            version: None,
+            update_available: None,
+            busy_stage: None,
+        };
+        assert!(format_dep_menu_label(&missing).starts_with("deno: Missing"));
+    }
+
+    #[test]
+    fn test_escape_tray_label_windows_ampersand() {
+        let escaped = escape_tray_label("Generate & Copy Pairing Code");
+        if cfg!(target_os = "windows") {
+            assert_eq!(escaped, "Generate && Copy Pairing Code");
+        } else {
+            assert_eq!(escaped, "Generate & Copy Pairing Code");
+        }
+    }
 }

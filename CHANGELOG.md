@@ -4,6 +4,14 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.4] - 2026-12-09
+
+### Added
+- **System Tray Dependencies Submenu (`yt-dlp`, `ffmpeg`, `ffprobe`, `gallery-dl`, `deno`)**: Added a dedicated `Dependencies` submenu in the native System Tray across Windows, macOS, and Linux displaying each tool's live installed version or missing/update-available status, 1-click install/update per tool (with live progress updates and SHA-256 verification), `Check for Dependency Updates`, and `Install / Update All Dependencies`.
+
+### Fixed
+- **macOS `MenuEvent` Thread-Safety (`!Send` `CheckMenuItem`)**: Removed direct `CheckMenuItem` capture from the `Send + Sync` macOS `MenuEvent::set_event_handler` closure so macOS Release/CI builds compile cleanly.
+
 ## [0.4.3] - 2026-12-08
 
 ### Added
