@@ -110,11 +110,7 @@ impl DependencyManager {
             self.discover_one("yt-dlp", true, config.dependencies.yt_dlp_path.as_deref()),
             self.discover_one("ffmpeg", true, config.dependencies.ffmpeg_path.as_deref()),
             self.discover_one("ffprobe", true, config.dependencies.ffprobe_path.as_deref()),
-            self.discover_one(
-                "gallery-dl",
-                false,
-                config.dependencies.gallery_dl_path.as_deref(),
-            ),
+            self.discover_one("gallery-dl", false, config.dependencies.gallery_dl_path.as_deref()),
             self.discover_one("deno", false, config.dependencies.deno_path.as_deref()),
         );
         vec![ytdlp, ffmpeg, ffprobe, gallerydl, deno]

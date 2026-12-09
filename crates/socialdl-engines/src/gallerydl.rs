@@ -15,7 +15,6 @@ use socialdl_core::models::{
     CookiePolicy, DirectMediaUrl, EngineKind, GalleryItem, ImageFormat, MediaInspection, MediaKind,
     QualityPresetOption, TaskProgress, TaskState,
 };
-use tokio::io::{AsyncBufReadExt, BufReader};
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
 use std::collections::HashMap;
@@ -23,6 +22,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 pub struct GalleryDlEngine {

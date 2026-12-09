@@ -378,7 +378,6 @@ pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
 
 /// Configures or removes optional non-admin OS user autostart pointing to a specific executable path.
 pub fn set_autostart_enabled_for_exe(enable: bool, exe: &Path) -> Result<(), SocialDlError> {
-
     #[cfg(target_os = "windows")]
     {
         let cmd_val = format!("\"{}\" tray", exe.display());
