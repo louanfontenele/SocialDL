@@ -102,6 +102,7 @@ fn format_dep_menu_label(snap: &TrayDepSnapshot) -> String {
 
 /// Win32 native menus interpret a single `&` as an accelerator mnemonic and hide it;
 /// escape `&` as `&&` on Windows while keeping macOS and Linux labels literal.
+#[cfg(any(test, target_os = "windows", target_os = "macos"))]
 fn escape_tray_label(label: &str) -> String {
     #[cfg(target_os = "windows")]
     {
@@ -1250,7 +1251,7 @@ fn run_linux_tray_daemon(
             || std::env::var_os("WAYLAND_DISPLAY").is_some()
         {
             let (mut data, w, h) = generate_socialdl_rgba_icon();
-            for pixel in data.chunks_exact_mut(4) {
+            for pixel in data.as_chunks_mut::<4>().0 {
                 pixel.rotate_right(1); // RGBA -> ARGB32 network byte order for StatusNotifierItem
             }
             let (dep_cmd_tx, mut dep_cmd_rx) =
