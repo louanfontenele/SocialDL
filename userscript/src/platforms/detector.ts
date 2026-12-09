@@ -1246,7 +1246,7 @@ export function detectHoveredMediaAtPoint(
         if (postUrl) {
           const isGallery =
             detectMultiImageGalleryContext(candidateImg) ||
-            postUrl.includes("/photo/") ||
+            (detectPlatformForHost(window.location.hostname)?.id === "tiktok" && postUrl.includes("/photo/")) ||
             postUrl.includes("/gallery/");
           const nativeDim =
             candidateImg.naturalWidth > 0 && candidateImg.naturalHeight > 0

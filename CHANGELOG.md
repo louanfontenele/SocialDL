@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- Prepare 0.4.10: use the compiled main-branch userscript as the update source, refresh playback quality on adaptive video changes, expire overlay inspection cache, and fix cancellation registration races.
+
 - Replace the persistent SocialDL text launcher with a compact icon and optional hidden mode; workspace remains accessible by menu or Alt+Shift+D.
 - Reduce repeated DOM scans and pointer work; suspend automatic queue polling in hidden tabs.
 - Recognize hidden gallery images, explicit Reddit carousels and nonstandard video resolutions; prefer gallery inspection for image posts and avoid reporting a single CDN image as a complete gallery.

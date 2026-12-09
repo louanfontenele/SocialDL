@@ -8,14 +8,14 @@ import { defineConfig } from "vitest/config";
 const USERSCRIPT_HEADER = `// ==UserScript==
 // @name         SocialDL - Universal Local Media Downloader
 // @namespace    https://github.com/louanfontenele/SocialDL
-// @version      0.4.9
+// @version      0.4.10
 // @description  Local-first, privacy-respecting social media downloader powered by your local Rust Bridge, yt-dlp, gallery-dl, and FFmpeg.
 // @author       Louan Fontenele
 // @license      MIT
 // @homepageURL  https://github.com/louanfontenele/SocialDL
 // @supportURL   https://github.com/louanfontenele/SocialDL/issues
-// @downloadURL  https://github.com/louanfontenele/SocialDL/releases/latest/download/SocialDL.user.js
-// @updateURL    https://github.com/louanfontenele/SocialDL/releases/latest/download/SocialDL.user.js
+// @downloadURL  https://raw.githubusercontent.com/louanfontenele/SocialDL/main/userscript/dist/SocialDL.user.js
+// @updateURL    https://raw.githubusercontent.com/louanfontenele/SocialDL/main/userscript/dist/SocialDL.user.js
 // @match        https://*.youtube.com/*
 // @match        https://youtu.be/*
 // @match        https://*.instagram.com/*

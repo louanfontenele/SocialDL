@@ -173,6 +173,9 @@ impl EngineRouter {
         let mut last_err = None;
 
         for kind in order {
+            if *ctx.cancel_rx.borrow() {
+                return Err(SocialDlError::Validation("Task cancelled by user".into()));
+            }
             let step_ctx = ctx.clone();
             let res = match kind {
                 EngineKind::YtDlp => self.ytdlp.download(step_ctx, config).await,

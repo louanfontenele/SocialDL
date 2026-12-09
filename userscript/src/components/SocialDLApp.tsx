@@ -164,7 +164,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       setUpdates(caps.updates);
       setTasks(dlList);
       setHistory(histList);
-      setSettings(cfg);
+      setSettings((previous) => previous ?? cfg);
 
       if (!sseConnectedRef.current) {
         const ok = await client.connectSseStream((evt) => {
@@ -642,7 +642,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       {launcher === "compact" && !drawerOpen && (
         <button
           type="button"
-          title={`${t.appName} · Alt+Shift+D`}
+          title={`${t.appName} 0.4.10 · Alt+Shift+D`}
           aria-label={`${t.appName} · Alt+Shift+D`}
           onClick={(e) => {
             e.preventDefault();

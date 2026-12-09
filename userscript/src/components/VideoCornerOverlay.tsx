@@ -30,6 +30,7 @@ import {
   detectActiveViewportVideo,
   detectHoveredMediaAtPoint,
   getVisibleElementRect,
+  getVideoQualityHint,
 } from "../platforms/detector";
 
 interface VideoCornerOverlayProps {
@@ -119,7 +120,7 @@ export function VideoCornerOverlay({
   const posRef = useRef<OverlayPosition | null>(null);
   const onFetchInspectionRef = useRef(onFetchInspection);
   onFetchInspectionRef.current = onFetchInspection;
-  const inspectionCacheRef = useRef<Map<string, QualityPresetOption[]>>(new Map());
+  const inspectionCacheRef = useRef<Map<string, { ts: number; options: QualityPresetOption[] }>>(new Map());
   const hoveringOverlayRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
@@ -256,6 +257,7 @@ export function VideoCornerOverlay({
     (activeCorner: OverlayCornerPref) => {
       if (hideTimerRef.current !== null) window.clearTimeout(hideTimerRef.current);
       hideTimerRef.current = window.setTimeout(() => {
+        hideTimerRef.current = null;
         if (hoveringOverlayRef.current || draggingRef.current) return;
         // On vertical feeds (TikTok / Shorts / Reels), keep subtle pill anchored to actively playing video
         const playing = detectActiveViewportVideo(true);
@@ -499,6 +501,27 @@ export function VideoCornerOverlay({
 
   const targetPostUrl = target?.postUrl ?? null;
   const targetKind = target?.kind ?? null;
+  const targetVideo = target?.videoElement;
+
+  // Adaptive streams change resolution without replacing the video element.
+  useEffect(() => {
+    if (!targetVideo) return;
+    const update = () => {
+      const hint = getVideoQualityHint(targetVideo);
+      setTarget((prev) => prev?.videoElement === targetVideo && prev.qualityHint !== hint
+        ? { ...prev, qualityHint: hint }
+        : prev);
+    };
+    update();
+    targetVideo.addEventListener("resize", update);
+    targetVideo.addEventListener("loadedmetadata", update);
+    targetVideo.addEventListener("emptied", update);
+    return () => {
+      targetVideo.removeEventListener("resize", update);
+      targetVideo.removeEventListener("loadedmetadata", update);
+      targetVideo.removeEventListener("emptied", update);
+    };
+  }, [targetVideo]);
 
   // Fetch real available video qualities lazily when the quality dropdown opens (cached per URL).
   // Depend strictly on primitive `targetPostUrl` & `targetKind` so hover/scroll rect updates or parent
@@ -508,8 +531,8 @@ export function VideoCornerOverlay({
       return;
     }
     const cached = inspectionCacheRef.current.get(targetPostUrl);
-    if (cached) {
-      setQualityOptions(cached);
+    if (cached && Date.now() - cached.ts < 5 * 60_000) {
+      setQualityOptions(cached.options);
       setLoadingQualities(false);
       return;
     }
@@ -526,7 +549,7 @@ export function VideoCornerOverlay({
           const oldest = inspectionCacheRef.current.keys().next().value;
           if (oldest) inspectionCacheRef.current.delete(oldest);
         }
-        inspectionCacheRef.current.set(targetPostUrl, opts);
+        inspectionCacheRef.current.set(targetPostUrl, { ts: Date.now(), options: opts });
         setQualityOptions(opts);
       })
       .catch(() => {
@@ -727,9 +750,9 @@ export function VideoCornerOverlay({
                   {target.kind !== "video" && <span className="rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">{t.overlayBestBadge}</span>}
                 </>
               )}
-              {qualityBadge && (
-                <span title={`${t.overlayPlaybackQuality}: ${playbackQuality}`} className="whitespace-nowrap rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
-                  {qualityBadge}
+              {target.kind === "video" && (
+                <span title={`${t.overlayPlaybackQuality}: ${playbackQuality ?? "—"}`} className="whitespace-nowrap rounded bg-blue-500/25 px-1.5 py-0.5 font-mono text-[10px] leading-none font-semibold text-blue-200">
+                  {qualityBadge ?? "—"}
                 </span>
               )}
             </>

@@ -308,10 +308,6 @@ impl QueueManager {
     }
 
     pub async fn cancel_task(&self, id: &Uuid) -> Result<DownloadTask, SocialDlError> {
-        if let Some(tx) = self.cancel_senders.write().await.remove(id) {
-            let _ = tx.send(true);
-        }
-
         let mut tasks = self.tasks.write().await;
         let task = tasks
             .get_mut(id)
@@ -324,6 +320,9 @@ impl QueueManager {
             self.storage.upsert_task(task)?;
         }
         let snapshot = task.clone();
+        if let Some(tx) = self.cancel_senders.read().await.get(id) {
+            let _ = tx.send(true);
+        }
         drop(tasks);
 
         self.emit_event(BridgeEvent::TaskUpdated(Box::new(snapshot.clone())));
@@ -354,7 +353,7 @@ impl QueueManager {
             .get_mut(id)
             .ok_or_else(|| SocialDlError::TaskNotFound(id.to_string()))?;
 
-        if task.state.is_active() {
+        if task.state.is_active() || self.cancel_senders.read().await.contains_key(id) {
             return Err(SocialDlError::Validation(
                 "Task is currently active and cannot be retried".into(),
             ));
@@ -504,11 +503,16 @@ impl QueueManager {
     }
 
     async fn execute_single_task(self: Arc<Self>, task_id: Uuid) {
+        let (cancel_tx, cancel_rx) = watch::channel(false);
         let task_snapshot = {
             let tasks = self.tasks.read().await;
             let Some(t) = tasks.get(&task_id).cloned() else {
                 return;
             };
+            if t.state != TaskState::Preparing {
+                return;
+            }
+            self.cancel_senders.write().await.insert(task_id, cancel_tx);
             t
         };
 
@@ -516,13 +520,13 @@ impl QueueManager {
             Ok(v) => v,
             Err(err) => {
                 self.mark_task_failed(task_id, err, false).await;
+                self.cancel_senders.write().await.remove(&task_id);
+                self.scheduler_notify.notify_one();
                 return;
             }
         };
 
         let cfg = self.config.read().await.clone();
-        let (cancel_tx, cancel_rx) = watch::channel(false);
-        self.cancel_senders.write().await.insert(task_id, cancel_tx);
 
         let staging_dir = self.dirs.temp_dir.join(format!("task-{task_id}"));
         let subdir_template = task_snapshot
@@ -563,8 +567,7 @@ impl QueueManager {
         };
 
         let result = self.router.download(dl_ctx, &cfg).await;
-        self.cancel_senders.write().await.remove(&task_id);
-        let _ = std::fs::remove_dir_all(&staging_dir);
+        let _ = tokio::fs::remove_dir_all(&staging_dir).await;
 
         match result {
             Ok(done) => {
@@ -589,6 +592,10 @@ impl QueueManager {
                     let mut tasks = self.tasks.write().await;
                     if let Some(t) = tasks.get_mut(&task_id) {
                         if t.state == TaskState::Cancelled {
+                            drop(tasks);
+                            self.cancel_senders.write().await.remove(&task_id);
+                            self.broadcast_queue_state().await;
+                            self.scheduler_notify.notify_one();
                             return;
                         }
                         t.state = TaskState::Completed;
@@ -659,6 +666,7 @@ impl QueueManager {
             }
         }
 
+        self.cancel_senders.write().await.remove(&task_id);
         self.broadcast_queue_state().await;
         self.scheduler_notify.notify_one();
     }

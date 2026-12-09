@@ -61,6 +61,11 @@ export class LocalBridgeClient {
 
   async setPort(newPort: number): Promise<void> {
     const safePort = Math.max(1024, Math.min(65535, Math.floor(newPort)));
+    if (safePort !== this.port) {
+      this.inspectCache.clear();
+      this.inspectInFlight.clear();
+      this.stopSse();
+    }
     this.port = safePort;
     await gmSet(STORAGE_PORT_KEY, safePort);
   }
@@ -230,6 +235,8 @@ export class LocalBridgeClient {
       10_000,
     );
 
+    this.inspectCache.clear();
+    this.inspectInFlight.clear();
     this.token = res.token;
     await gmSet(STORAGE_TOKEN_KEY, res.token);
   }

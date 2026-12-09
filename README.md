@@ -101,7 +101,7 @@ Need `yt-dlp`, `ffmpeg`, `gallery-dl`, or `deno` installed automatically as veri
 ### 3. Pair Once & Start Downloading
 
 1. Open any supported platform (e.g., YouTube, X/Twitter, Instagram, Reddit, TikTok).
-2. Click the **SocialDL** pill in the bottom-right corner (or press `Alt+Shift+D`).
+2. Click the compact download icon (or press `Alt+Shift+D`). The launcher can be hidden in Settings.
 3. Click **Pair Bridge** and enter the 8-character one-time code shown in your `socialdl` terminal (or run `socialdl pair` anytime to generate a new code).
 4. Click any contextual **DL** button on a post, or click the **Inspect** lens icon to browse codecs, gallery items, and direct stream URLs!
 
