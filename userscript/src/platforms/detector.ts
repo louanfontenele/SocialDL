@@ -1150,6 +1150,10 @@ export function detectHoveredMediaAtPoint(
             detectMultiImageGalleryContext(candidateImg) ||
             postUrl.includes("/photo/") ||
             postUrl.includes("/gallery/");
+          const nativeDim =
+            candidateImg.naturalWidth > 0 && candidateImg.naturalHeight > 0
+              ? `${candidateImg.naturalWidth}x${candidateImg.naturalHeight}`
+              : undefined;
           return {
             element: candidateImg,
             kind: "image",
@@ -1157,6 +1161,7 @@ export function detectHoveredMediaAtPoint(
             directMediaUrl: extractBestImageAssetUrl(candidateImg),
             postUrl,
             rect: imgRect,
+            qualityHint: nativeDim,
           };
         }
       }

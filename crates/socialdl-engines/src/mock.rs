@@ -4,8 +4,8 @@ use chrono::Utc;
 use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
-    DirectMediaUrl, EngineKind, MediaFormatOption, MediaInspection, MediaKind, TaskProgress,
-    TaskState, TransformMode,
+    DirectMediaUrl, EngineKind, MediaFormatOption, MediaInspection, MediaKind, QualityPresetOption,
+    TaskProgress, TaskState, TransformMode,
 };
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
@@ -55,6 +55,19 @@ impl DownloadEngine for MockEngine {
             file_count: 1,
             image_count: 0,
             available_resolutions: vec![1080, 720],
+            quality_options: vec![QualityPresetOption {
+                format_id: "137+140".into(),
+                tier: Some(1080),
+                width: Some(1920),
+                height: Some(1080),
+                fps: Some(30),
+                label: "1080p".into(),
+                badge: Some("HD".into()),
+                ext: "mp4".into(),
+                has_audio: true,
+                filesize_bytes: Some(4_000_000),
+                is_estimated_size: false,
+            }],
             formats: vec![MediaFormatOption {
                 format_id: "137+140".into(),
                 label: "1080p · MP4 · avc1 · mp4a".into(),

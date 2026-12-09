@@ -70,6 +70,20 @@ export interface MediaFormatOption {
   direct_url: string | null;
 }
 
+export interface QualityPresetOption {
+  format_id: string;
+  tier: number | null;
+  width: number | null;
+  height: number | null;
+  fps: number | null;
+  label: string;
+  badge: string | null;
+  ext: string;
+  has_audio: boolean;
+  filesize_bytes: number | null;
+  is_estimated_size: boolean;
+}
+
 export interface GalleryItem {
   index: number;
   id: string | null;
@@ -106,6 +120,7 @@ export interface MediaInspection {
   file_count: number;
   image_count: number;
   available_resolutions: number[];
+  quality_options?: QualityPresetOption[];
   formats: MediaFormatOption[];
   direct_urls: DirectMediaUrl[];
   gallery_items: GalleryItem[];
@@ -118,6 +133,7 @@ export interface DownloadPreferences {
   mode: DownloadMode;
   format_id?: string | null;
   max_height?: number | null;
+  max_fps?: number | null;
   video_container: VideoContainer;
   video_codec: VideoCodecPref;
   dynamic_range: DynamicRangePref;
@@ -320,6 +336,7 @@ export function defaultDownloadPreferences(mode: DownloadMode = "auto"): Downloa
     mode,
     format_id: null,
     max_height: null,
+    max_fps: null,
     video_container: "original",
     video_codec: "auto",
     dynamic_range: "auto",

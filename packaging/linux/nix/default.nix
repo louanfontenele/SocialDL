@@ -5,7 +5,7 @@
 
 rustPlatform.buildRustPackage rec {
   pname = "socialdl";
-  version = "0.1.0";
+  version = "0.4.3";
 
   src = fetchFromGitHub {
     owner = "louanfontenele";

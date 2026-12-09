@@ -411,7 +411,8 @@ fn run_windows_tray_daemon(
         false,
         None,
     );
-    let pair_item = MenuItem::new("Generate & Copy Pairing Code", true, None);
+    // Win32 native menus treat a single '&' as an underline mnemonic accelerator; escape as '&&'
+    let pair_item = MenuItem::new("Generate && Copy Pairing Code", true, None);
     let open_dir_item = MenuItem::new("Open Downloads Folder", true, None);
     let autostart_item = CheckMenuItem::new(
         "Start Automatically at Login",
@@ -450,19 +451,15 @@ fn run_windows_tray_daemon(
         }
     }));
 
-    let dl_dir_for_dblclick = dl_dir.clone();
+    let dl_dir_for_click = dl_dir.clone();
     TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
-        if let TrayIconEvent::DoubleClick {
-            button: MouseButton::Left,
-            ..
-        }
-        | TrayIconEvent::Click {
+        if let TrayIconEvent::Click {
             button: MouseButton::Left,
             button_state: MouseButtonState::Up,
             ..
         } = event
         {
-            open_downloads_dir_action(&dl_dir_for_dblclick);
+            open_downloads_dir_action(&dl_dir_for_click);
         }
     }));
 
@@ -610,6 +607,7 @@ fn run_macos_tray_daemon(
         } else if event.id == autostart_id {
             let next = !is_autostart_enabled();
             let _ = set_autostart_enabled(next);
+            autostart_item.set_checked(is_autostart_enabled());
         } else if event.id == quit_id {
             trigger_graceful_shutdown_sync(&dirs_menu, &storage_menu, port);
             std::process::exit(0);

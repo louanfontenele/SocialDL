@@ -1802,7 +1802,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "socialdl-cli"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "clap",
@@ -1824,7 +1824,7 @@ dependencies = [
 
 [[package]]
 name = "socialdl-core"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "chrono",
  "directories",
@@ -1843,7 +1843,7 @@ dependencies = [
 
 [[package]]
 name = "socialdl-engines"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1864,7 +1864,7 @@ dependencies = [
 
 [[package]]
 name = "socialdl-server"
-version = "0.4.0"
+version = "0.4.3"
 dependencies = [
  "axum",
  "chrono",

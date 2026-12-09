@@ -121,6 +121,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
   const refreshInFlightRef = useRef(false);
   const lastAutoProbeRef = useRef(0);
   const dockDragRef = useRef<{ startY: number; origTop: number } | null>(null);
+  const dockTopRef = useRef<number>(84);
 
   // Sync system dark mode listener
   useEffect(() => {
@@ -245,6 +246,10 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
     };
   }, [connState, refreshBridgeData]);
 
+  useEffect(() => {
+    dockTopRef.current = dockTop;
+  }, [dockTop]);
+
   // Vertical drag support for the right-edge launcher dock
   useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
@@ -256,12 +261,13 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
           dockDragRef.current.origTop + (e.clientY - dockDragRef.current.startY),
         ),
       );
+      dockTopRef.current = next;
       setDockTop(next);
     };
     const onPointerUp = () => {
       if (!dockDragRef.current) return;
       dockDragRef.current = null;
-      void client.setStoredDockTop(dockTop);
+      void client.setStoredDockTop(dockTopRef.current);
     };
     window.addEventListener("pointermove", onPointerMove, { passive: true });
     window.addEventListener("pointerup", onPointerUp, { passive: true });
@@ -269,7 +275,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
       window.removeEventListener("pointermove", onPointerMove);
       window.removeEventListener("pointerup", onPointerUp);
     };
-  }, [client, dockTop]);
+  }, [client]);
 
   // Idle-zero adaptive polling fallback: ONLY polls when tasks are actively running AND SSE is unavailable
   useEffect(() => {
@@ -568,6 +574,7 @@ export function SocialDLApp({ client }: SocialDLAppProps) {
         onQuickDownload={(url, prefs, fallbackUrl) =>
           handleSubmitDownload(url, prefs, undefined, fallbackUrl)
         }
+        onFetchInspection={(url) => client.inspectMedia(url)}
         onInspect={(url) => void handleOpenInspector(url)}
         t={t}
       />

@@ -125,7 +125,7 @@ export function gmHttpRequest(options: {
         : JSON.stringify(options.body);
 
   const headers: Record<string, string> = {
-    "X-SocialDL-Client": "userscript/0.1.0",
+    "X-SocialDL-Client": "userscript/0.4.3",
     ...(serializedBody ? { "Content-Type": "application/json" } : {}),
     ...(options.headers ?? {}),
   };

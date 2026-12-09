@@ -201,6 +201,7 @@ impl DownloadEngine for DirectHttpEngine {
             file_count: 1,
             image_count: usize::from(matches!(kind, MediaKind::Image | MediaKind::Gif)),
             available_resolutions: Vec::new(),
+            quality_options: Vec::new(),
             formats: Vec::new(),
             direct_urls: vec![DirectMediaUrl {
                 id: "direct".into(),

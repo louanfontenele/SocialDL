@@ -220,10 +220,13 @@ impl EngineRouter {
 #[cfg(test)]
 mod tests {
     use crate::deps::parse_sha256_manifest;
-    use crate::ytdlp::{build_download_args, build_inspect_args, parse_ytdlp_progress_line};
+    use crate::ytdlp::{
+        build_download_args, build_inspect_args, extract_quality_options, parse_ytdlp_progress_line,
+    };
     use socialdl_core::config::{AppConfig, AppDirectories};
     use socialdl_core::models::{
-        AudioFormat, DownloadMode, DownloadPreferences, TransformMode, VideoContainer,
+        AudioFormat, DownloadMode, DownloadPreferences, MediaFormatOption, TransformMode,
+        VideoContainer,
     };
     use socialdl_core::platforms::PlatformRegistry;
     use std::path::Path;
@@ -310,5 +313,93 @@ e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  yt-dlp_linux
             Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
         );
         assert!(parse_sha256_manifest(manifest, "missing.exe").is_none());
+    }
+
+    #[test]
+    fn test_ytdlp_respects_max_height_and_max_fps_without_quality_override() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dirs = AppDirectories {
+            portable: true,
+            config_dir: tmp.path().join("cfg"),
+            data_dir: tmp.path().join("data"),
+            temp_dir: tmp.path().join("tmp"),
+            managed_tools_dir: tmp.path().join("tools"),
+            portable_tools_dir: tmp.path().join("ptools"),
+        };
+        let cfg = AppConfig::default_for_dirs(&dirs);
+        let url = PlatformRegistry::validate_url("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
+            .expect("valid url");
+
+        let prefs = DownloadPreferences {
+            mode: DownloadMode::Video,
+            max_height: Some(720),
+            max_fps: Some(60),
+            video_container: VideoContainer::Mp4,
+            ..DownloadPreferences::default()
+        };
+        let args = build_download_args(&url, &prefs, &cfg, Path::new("/tmp/stage"), None, None);
+
+        let f_idx = args.iter().position(|a| a == "-f").expect("-f flag");
+        let f_val = &args[f_idx + 1];
+        assert!(f_val.contains("height<=736"), "Must cap landscape height: {f_val}");
+        assert!(f_val.contains("width<=736"), "Must cap portrait width: {f_val}");
+        assert!(f_val.contains("[fps<=60]"), "Must apply max_fps filter: {f_val}");
+
+        let s_idx = args.iter().position(|a| a == "-S").expect("-S flag");
+        let s_val = &args[s_idx + 1];
+        let res_pos = s_val.find("res:720").expect("res:720 in -S");
+        let qual_pos = s_val.find("quality").expect("quality in -S");
+        assert!(
+            res_pos < qual_pos,
+            "res:720 must appear before quality in -S so YouTube rank cannot override cap: {s_val}"
+        );
+    }
+
+    #[test]
+    fn test_extract_quality_options_tiers_60fps_and_nonstandard_fallback() {
+        let make_fmt = |id: &str, w: u32, h: u32, fps: f64, vc: &str| MediaFormatOption {
+            format_id: id.into(),
+            label: format!("{h}p"),
+            ext: "mp4".into(),
+            width: Some(w),
+            height: Some(h),
+            resolution_label: Some(format!("{h}p")),
+            fps: Some(fps),
+            hdr: false,
+            vcodec: Some(vc.into()),
+            acodec: None,
+            bitrate_kbps: Some(4000.0),
+            filesize_bytes: Some(10_000_000),
+            is_estimated_size: false,
+            audio_channels: None,
+            language: None,
+            has_video: true,
+            has_audio: false,
+            transform_mode: TransformMode::LosslessRemux,
+            direct_url: None,
+        };
+
+        let formats = vec![
+            make_fmt("571", 7680, 4320, 60.0, "av01"), // 8K should be excluded
+            make_fmt("315", 3840, 2160, 60.0, "vp9"),
+            make_fmt("299", 1920, 1080, 60.0, "avc1"),
+            make_fmt("137", 1920, 1080, 30.0, "avc1"),
+            make_fmt("136", 1280, 720, 30.0, "avc1"),
+            make_fmt("135", 854, 480, 30.0, "avc1"),
+        ];
+
+        let opts = extract_quality_options(&formats);
+        let labels: Vec<&str> = opts.iter().map(|o| o.label.as_str()).collect();
+        assert_eq!(labels, vec!["2160p60", "1080p60", "720p", "480p"]);
+        assert_eq!(opts[0].badge.as_deref(), Some("4K"));
+        assert_eq!(opts[1].badge.as_deref(), Some("HD"));
+        assert_eq!(opts[1].format_id, "299");
+        assert_eq!(opts[2].badge, None);
+
+        // Non-standard video resolution falls back to exact native dimensions
+        let square = vec![make_fmt("sq1", 640, 640, 30.0, "avc1")];
+        let sq_opts = extract_quality_options(&square);
+        assert_eq!(sq_opts.len(), 1);
+        assert_eq!(sq_opts[0].label, "640x640");
     }
 }

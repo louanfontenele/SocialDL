@@ -1,6 +1,6 @@
 # Maintainer: Louan Fontenele <https://github.com/louanfontenele/SocialDL>
 pkgname=socialdl
-pkgver=0.1.0
+pkgver=0.4.3
 pkgrel=1
 pkgdesc="Universal local-first social media downloader bridge & CLI in Rust"
 arch=('x86_64' 'aarch64')

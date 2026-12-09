@@ -13,8 +13,9 @@ use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
     CookiePolicy, DirectMediaUrl, EngineKind, GalleryItem, ImageFormat, MediaInspection, MediaKind,
-    TaskProgress, TaskState,
+    QualityPresetOption, TaskProgress, TaskState,
 };
+use tokio::io::{AsyncBufReadExt, BufReader};
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
 use std::collections::HashMap;
@@ -217,32 +218,73 @@ impl DownloadEngine for GalleryDlEngine {
         }
 
         let mut child = cmd.spawn()?;
+
+        // Drain stdout & stderr concurrently so OS pipe buffers never deadlock on large galleries
+        let stdout_drain = child.stdout.take().map(|out| {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(out).lines();
+                while let Ok(Some(_)) = reader.next_line().await {}
+            })
+        });
+        let stderr_drain = child.stderr.take().map(|err| {
+            tokio::spawn(async move {
+                let mut reader = BufReader::new(err).lines();
+                let mut lines = Vec::new();
+                while let Ok(Some(line)) = reader.next_line().await {
+                    if lines.len() < 40 {
+                        lines.push(line);
+                    }
+                }
+                lines.join("\n")
+            })
+        });
+
         let started_at = Instant::now();
         let mut cancel_rx = ctx.cancel_rx.clone();
         let deadline = tokio::time::Instant::now() + Duration::from_secs(ctx.timeout_seconds);
 
-        let status = tokio::select! {
-            _ = cancel_rx.changed() => {
-                terminate_child_tree(&mut child).await;
-                let _ = std::fs::remove_dir_all(&ctx.staging_dir);
-                return Err(SocialDlError::Validation("Task cancelled by user".into()));
+        let status = loop {
+            tokio::select! {
+                res = cancel_rx.changed() => {
+                    if res.is_ok() && *cancel_rx.borrow() {
+                        terminate_child_tree(&mut child).await;
+                        let _ = std::fs::remove_dir_all(&ctx.staging_dir);
+                        return Err(SocialDlError::Validation("Task cancelled by user".into()));
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => {
+                    terminate_child_tree(&mut child).await;
+                    let _ = std::fs::remove_dir_all(&ctx.staging_dir);
+                    return Err(SocialDlError::Timeout {
+                        component: "gallery-dl Downloader".into(),
+                        seconds: ctx.timeout_seconds,
+                    });
+                }
+                res = child.wait() => break res?,
             }
-            _ = tokio::time::sleep_until(deadline) => {
-                terminate_child_tree(&mut child).await;
-                let _ = std::fs::remove_dir_all(&ctx.staging_dir);
-                return Err(SocialDlError::Timeout {
-                    component: "gallery-dl Downloader".into(),
-                    seconds: ctx.timeout_seconds,
-                });
-            }
-            res = child.wait() => res?,
+        };
+
+        if let Some(h) = stdout_drain {
+            let _ = h.await;
+        }
+        let stderr_text = if let Some(h) = stderr_drain {
+            h.await.unwrap_or_default()
+        } else {
+            String::new()
         };
 
         if !status.success() {
             let _ = std::fs::remove_dir_all(&ctx.staging_dir);
+            let clean_err = sanitize_stderr(&stderr_text);
+            if looks_like_auth_error(&clean_err) {
+                return Err(SocialDlError::PlatformAuthRequired {
+                    platform: ctx.url.platform.name.to_string(),
+                    detail: clean_err,
+                });
+            }
             return Err(SocialDlError::EngineExecution {
                 tool: "gallery-dl".into(),
-                reason: "gallery-dl exited with an error status".into(),
+                reason: clean_err,
                 retryable: true,
             });
         }
@@ -487,6 +529,28 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
         .filter(|g| matches!(g.media_kind, MediaKind::Image | MediaKind::Gif))
         .count();
     let thumbnail_url = gallery_items.first().and_then(|g| g.thumbnail_url.clone());
+    let quality_options: Vec<QualityPresetOption> = gallery_items
+        .first()
+        .map(|first| {
+            let label = match (first.width, first.height) {
+                (Some(w), Some(h)) => format!("{w}x{h}"),
+                _ => "Original".to_string(),
+            };
+            vec![QualityPresetOption {
+                format_id: "original".into(),
+                tier: None,
+                width: first.width,
+                height: first.height,
+                fps: None,
+                label,
+                badge: None,
+                ext: first.ext.clone().unwrap_or_else(|| "jpg".into()),
+                has_audio: false,
+                filesize_bytes: first.filesize_bytes,
+                is_estimated_size: false,
+            }]
+        })
+        .unwrap_or_default();
 
     MediaInspection {
         source_url: url.original.clone(),
@@ -504,6 +568,7 @@ pub fn parse_gallerydl_json(url: &ValidatedMediaUrl, root: &Value) -> MediaInspe
         file_count: gallery_items.len().max(1),
         image_count,
         available_resolutions: Vec::new(),
+        quality_options,
         formats: Vec::new(),
         direct_urls,
         gallery_items,

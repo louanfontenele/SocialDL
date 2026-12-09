@@ -4,6 +4,19 @@ All notable changes to SocialDL will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.3] - 2026-12-08
+
+### Added
+- **YouTube-Style Real Quality Picker (2160p60 4K down to 144p)**: Curated `quality_options` in `POST /api/v1/media/inspect` and the floating hover menu, displaying only resolutions actually supported by each video (capped to `2160p`, `1440p`, `1080p`, `720p`, `480p`, `360p`, `240p`, `144p`), surfacing `60fps` only when >=48fps streams exist, falling back to exact native dimensions (`WxH`) for non-standard videos/images, and adding `--max-fps` to CLI `socialdl download`.
+
+### Fixed
+- **YouTube Resolution Cap Ignored**: Fixed `ytdlp.rs` so `max_height` and `max_fps` are strictly enforced in `-f` (supporting both landscape and vertical Shorts/Reels via `aspect_ratio`) and `res:{h}` precedes `quality` in `-S` so YouTube's internal quality rank no longer overrides the chosen resolution.
+- **Windows System Tray `&` Missing & Double-Open**: Escaped `Generate && Copy Pairing Code` for Win32 menus, removed duplicate `DoubleClick` + `Click(Up)` Explorer launch, synced macOS autostart checkmark, and unified installer autostart through native Win32 Registry APIs (`set_autostart_enabled_for_exe`).
+- **`gallery-dl` Pipe Deadlock & Lost Error Details**: Drained `stdout`/`stderr` concurrently during downloads so large galleries never stall on full OS pipe buffers, surfacing sanitized stderr and `ERR_PLATFORM_AUTH_REQUIRED` accurately.
+- **Duplicate Prevention Across Qualities**: Allowed re-downloading the same URL when choosing a different `format_id`, `max_height`, or `max_fps`.
+- **Userscript Performance & Modal Mode Switch**: Eliminated listener churn on `VideoCornerOverlay` (`posRef`) and `SocialDLApp` (`dockTopRef`), and cleared stale video `format_id` when switching to Audio mode in `InspectionModal`.
+- **GitHub Actions CI & Releases**: Pinned `pnpm/action-setup@v4` to `version: 10` and replaced retired `macos-13` runner with `macos-latest`.
+
 ## [0.4.2] - 2026-12-08
 
 ### Fixed

@@ -16,7 +16,13 @@ import {
 } from "lucide-react";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import type { OverlayCornerPref } from "../api/client";
-import { type DownloadPreferences, defaultDownloadPreferences } from "../api/types";
+import {
+  type DownloadPreferences,
+  type MediaInspection,
+  type QualityPresetOption,
+  defaultDownloadPreferences,
+} from "../api/types";
+import { formatBytes } from "../core/formatters";
 import type { TranslationDictionary } from "../i18n/translations";
 import {
   type HoveredMediaTarget,
@@ -34,6 +40,7 @@ interface VideoCornerOverlayProps {
     prefs: DownloadPreferences,
     fallbackMediaUrl?: string,
   ) => Promise<boolean>;
+  onFetchInspection: (url: string) => Promise<MediaInspection>;
   onInspect: (url: string) => void;
   t: TranslationDictionary;
 }
@@ -129,6 +136,7 @@ export function VideoCornerOverlay({
   connState,
   onOpenPairing,
   onQuickDownload,
+  onFetchInspection,
   onInspect,
   t,
 }: VideoCornerOverlayProps) {
@@ -138,8 +146,12 @@ export function VideoCornerOverlay({
   const [submitting, setSubmitting] = useState(false);
   const [justQueued, setJustQueued] = useState(false);
   const [restingFade, setRestingFade] = useState(false);
+  const [qualityOptions, setQualityOptions] = useState<QualityPresetOption[] | null>(null);
+  const [loadingQualities, setLoadingQualities] = useState(false);
 
   const pillRef = useRef<HTMLDivElement | null>(null);
+  const posRef = useRef<OverlayPosition | null>(null);
+  const inspectionCacheRef = useRef<Map<string, QualityPresetOption[]>>(new Map());
   const hoveringOverlayRef = useRef(false);
   const hideTimerRef = useRef<number | null>(null);
   const fadeTimerRef = useRef<number | null>(null);
@@ -371,9 +383,10 @@ export function VideoCornerOverlay({
       if (!draggingRef.current) return;
       const el = activeElementRef.current;
       draggingRef.current = null;
-      if (el && pos) {
+      const curPos = posRef.current;
+      if (el && curPos) {
         const rect = el.getBoundingClientRect();
-        const pillMid = pos.left + (pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH) / 2;
+        const pillMid = curPos.left + (pillRef.current?.offsetWidth || DEFAULT_PILL_WIDTH) / 2;
         const preferred: OverlayCornerPref =
           pillMid < rect.left + rect.width / 2 ? "top-left" : "top-right";
         if (preferred !== corner) {
@@ -477,9 +490,51 @@ export function VideoCornerOverlay({
     lockTarget,
     menuOpen,
     onSetCorner,
-    pos,
     scheduleHideIfNoActiveVideo,
   ]);
+
+  useEffect(() => {
+    posRef.current = pos;
+  }, [pos]);
+
+  // Fetch real available video qualities lazily when the quality dropdown opens (cached per URL)
+  useEffect(() => {
+    if (!menuOpen || !target || target.kind !== "video" || connState !== "online_paired") {
+      return;
+    }
+    const url = target.postUrl;
+    const cached = inspectionCacheRef.current.get(url);
+    if (cached) {
+      setQualityOptions(cached);
+      setLoadingQualities(false);
+      return;
+    }
+
+    let cancelled = false;
+    setQualityOptions(null);
+    setLoadingQualities(true);
+    void onFetchInspection(url)
+      .then((res) => {
+        if (cancelled) return;
+        const opts = res.quality_options ?? [];
+        if (inspectionCacheRef.current.size > 40) {
+          const oldest = inspectionCacheRef.current.keys().next().value;
+          if (oldest) inspectionCacheRef.current.delete(oldest);
+        }
+        inspectionCacheRef.current.set(url, opts);
+        setQualityOptions(opts);
+      })
+      .catch(() => {
+        if (!cancelled) setQualityOptions(null);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingQualities(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, target, connState, onFetchInspection]);
 
   useEffect(() => {
     const el = activeElementRef.current;
@@ -693,7 +748,14 @@ export function VideoCornerOverlay({
                   <ImageIcon className="h-3.5 w-3.5 text-blue-400" />
                   <span>{t.overlayOriginalImage}</span>
                 </span>
-                <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+                <span className="flex items-center gap-1">
+                  {target.qualityHint && (
+                    <span className="font-mono text-[10px] text-blue-200">
+                      {target.qualityHint}
+                    </span>
+                  )}
+                  <Check className="h-3.5 w-3.5 shrink-0 text-blue-400" />
+                </span>
               </button>
 
               <button
@@ -768,37 +830,85 @@ export function VideoCornerOverlay({
 
           {target.kind === "video" && (
             <>
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() =>
-                  void triggerDownload({
-                    ...defaultDownloadPreferences("video"),
-                    max_height: 1080,
-                    video_container: "mp4",
-                  })
-                }
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
-              >
-                <Film className="h-3.5 w-3.5 text-zinc-400" />
-                <span>{t.overlayMp41080}</span>
-              </button>
+              {loadingQualities && (
+                <div className="flex items-center gap-2 px-2.5 py-1.5 text-[11px] text-zinc-400">
+                  <Loader2 className="h-3 w-3 animate-spin text-blue-400" />
+                  <span>{t.overlayLoadingQualities}</span>
+                </div>
+              )}
 
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() =>
-                  void triggerDownload({
-                    ...defaultDownloadPreferences("video"),
-                    max_height: 720,
-                    video_container: "mp4",
-                  })
-                }
-                className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
-              >
-                <Film className="h-3.5 w-3.5 text-zinc-400" />
-                <span>{t.overlayMp4720}</span>
-              </button>
+              {!loadingQualities && qualityOptions && qualityOptions.length > 0 && (
+                <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto py-0.5">
+                  {qualityOptions.map((opt) => (
+                    <button
+                      key={opt.format_id}
+                      type="button"
+                      role="menuitem"
+                      onClick={() =>
+                        void triggerDownload({
+                          ...defaultDownloadPreferences("video"),
+                          format_id: opt.format_id,
+                          max_height: opt.tier ?? null,
+                          max_fps: opt.fps ?? null,
+                          video_container: "mp4",
+                        })
+                      }
+                      className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+                    >
+                      <span className="flex items-center gap-1.5 font-medium">
+                        <Film className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                        <span>{opt.label}</span>
+                        {opt.badge && (
+                          <span className="rounded bg-white/15 px-1 py-0.5 text-[9px] leading-none font-bold tracking-wide text-zinc-200">
+                            {opt.badge}
+                          </span>
+                        )}
+                      </span>
+                      {opt.filesize_bytes !== null && (
+                        <span className="font-mono text-[10px] text-zinc-400 tabular-nums">
+                          {formatBytes(opt.filesize_bytes, opt.is_estimated_size)}
+                        </span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {!loadingQualities && (!qualityOptions || qualityOptions.length === 0) && (
+                <>
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      void triggerDownload({
+                        ...defaultDownloadPreferences("video"),
+                        max_height: 1080,
+                        video_container: "mp4",
+                      })
+                    }
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+                  >
+                    <Film className="h-3.5 w-3.5 text-zinc-400" />
+                    <span>{t.overlayMp41080}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() =>
+                      void triggerDownload({
+                        ...defaultDownloadPreferences("video"),
+                        max_height: 720,
+                        video_container: "mp4",
+                      })
+                    }
+                    className="flex cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-zinc-100 transition-colors hover:bg-white/12"
+                  >
+                    <Film className="h-3.5 w-3.5 text-zinc-400" />
+                    <span>{t.overlayMp4720}</span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"

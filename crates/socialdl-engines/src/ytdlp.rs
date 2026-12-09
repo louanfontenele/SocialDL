@@ -10,12 +10,12 @@ use socialdl_core::config::AppConfig;
 use socialdl_core::error::SocialDlError;
 use socialdl_core::models::{
     AudioFormat, CookiePolicy, DirectMediaUrl, DownloadMode, DownloadPreferences, DynamicRangePref,
-    EngineKind, MediaFormatOption, MediaInspection, MediaKind, SubtitleTrack, TaskProgress,
-    TaskState, TransformMode, VideoCodecPref,
+    EngineKind, MediaFormatOption, MediaInspection, MediaKind, QualityPresetOption, SubtitleTrack,
+    TaskProgress, TaskState, TransformMode, VideoCodecPref,
 };
 use socialdl_core::platforms::ValidatedMediaUrl;
 use socialdl_core::security::resolve_safe_output_path;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -160,16 +160,37 @@ pub fn build_download_args(
     args.push("-f".to_string());
     args.push(format_selector);
 
-    // Format sorting preferences: ALWAYS prioritize non-watermarked (`quality`), maximum resolution
-    // (`res` = min(width, height), handling both 16:9 horizontal and 9:16 vertical HD/4K properly),
-    // FPS, HDR, and highest bitrate by default.
-    let mut sort_keys: Vec<String> = vec!["quality".into()];
+    // Format sorting preferences:
+    // When `max_height` is explicitly requested, `res:{h}` MUST precede `quality` so YouTube's
+    // internal `quality` rank cannot override the chosen resolution cap and force 4K/max.
+    let mut sort_keys: Vec<String> = Vec::new();
     if !matches!(prefs.mode, DownloadMode::Audio) {
         match prefs.max_height {
-            Some(h) if h > 0 => sort_keys.push(format!("res:{h}")),
-            _ => sort_keys.push("res".into()),
+            Some(h) if h > 0 => {
+                sort_keys.push(format!("res:{h}"));
+                if let Some(fps) = prefs.max_fps
+                    && fps > 0
+                {
+                    sort_keys.push(format!("fps:{fps}"));
+                } else {
+                    sort_keys.push("fps".into());
+                }
+                sort_keys.push("quality".into());
+            }
+            _ => {
+                sort_keys.push("quality".into());
+                sort_keys.push("res".into());
+                if let Some(fps) = prefs.max_fps
+                    && fps > 0
+                {
+                    sort_keys.push(format!("fps:{fps}"));
+                } else {
+                    sort_keys.push("fps".into());
+                }
+            }
         }
-        sort_keys.push("fps".into());
+    } else {
+        sort_keys.push("quality".into());
     }
     match prefs.video_codec {
         VideoCodecPref::Auto => {}
@@ -265,9 +286,10 @@ pub fn build_download_args(
 fn build_format_selector(prefs: &DownloadPreferences) -> String {
     if let Some(ref fid) = prefs.format_id {
         let trimmed = fid.trim();
-        // Strictly validate format_id to allow only safe yt-dlp format tokens (digits, letters, +, -, _)
+        // Strictly validate format_id: reject leading '-' and allow only safe yt-dlp format tokens
         if !trimmed.is_empty()
             && trimmed.len() <= 64
+            && !trimmed.starts_with('-')
             && trimmed
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '+' || c == '-' || c == '_')
@@ -281,6 +303,11 @@ fn build_format_selector(prefs: &DownloadPreferences) -> String {
         }
     }
 
+    let fps_filter = match prefs.max_fps {
+        Some(fps) if fps > 0 => format!("[fps<={fps}]"),
+        _ => String::new(),
+    };
+
     match prefs.mode {
         DownloadMode::Audio => {
             if let Some(ref lang) = prefs.audio_language
@@ -291,10 +318,32 @@ fn build_format_selector(prefs: &DownloadPreferences) -> String {
             "bestaudio/best".into()
         }
         DownloadMode::VideoMute => {
-            "bestvideo*[format_id!*=download][format_note!*=watermark]/best[format_id!*=download][format_note!*=watermark]/bestvideo*/best".into()
+            if let Some(h) = prefs.max_height
+                && h > 0
+            {
+                // +16px macroblock padding tolerance (e.g. 1088 -> 1080); aspect_ratio splits
+                // landscape/square (`height<=cap`) and vertical Shorts/Reels (`width<=cap`) cleanly.
+                let cap = h.saturating_add(16);
+                return format!(
+                    "bestvideo*[aspect_ratio>=1][height<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]/bestvideo*[aspect_ratio<1][width<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]/bestvideo*[height<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]/best[height<={cap}]/best[width<={cap}]"
+                );
+            }
+            format!(
+                "bestvideo*{fps_filter}[format_id!*=download][format_note!*=watermark]/best{fps_filter}[format_id!*=download][format_note!*=watermark]/bestvideo*/best"
+            )
         }
         _ => {
-            "bestvideo*[format_id!*=download][format_note!*=watermark]+bestaudio/best[format_id!*=download][format_note!*=watermark]/bestvideo*+bestaudio/best".into()
+            if let Some(h) = prefs.max_height
+                && h > 0
+            {
+                let cap = h.saturating_add(16);
+                return format!(
+                    "bestvideo*[aspect_ratio>=1][height<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]+bestaudio/bestvideo*[aspect_ratio<1][width<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]+bestaudio/bestvideo*[height<={cap}]{fps_filter}[format_id!*=download][format_note!*=watermark]+bestaudio/best[height<={cap}]/best[width<={cap}]"
+                );
+            }
+            format!(
+                "bestvideo*{fps_filter}[format_id!*=download][format_note!*=watermark]+bestaudio/best{fps_filter}[format_id!*=download][format_note!*=watermark]/bestvideo*+bestaudio/best"
+            )
         }
     }
 }
@@ -667,7 +716,11 @@ impl DownloadEngine for YtDlpEngine {
             };
             let resolution = probe
                 .as_ref()
-                .and_then(|p| p.height.map(|h| format!("{h}p")))
+                .and_then(|p| match (p.width, p.height) {
+                    (Some(w), Some(h)) if w > 0 && h > 0 => Some(format!("{}p", w.min(h))),
+                    (_, Some(h)) if h > 0 => Some(format!("{h}p")),
+                    _ => None,
+                })
                 .unwrap_or_else(|| "orig".into());
 
             if first_probe.is_none() {
@@ -967,6 +1020,7 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
         .collect();
 
     let available_resolutions: Vec<u32> = resolutions.into_iter().rev().collect();
+    let quality_options = extract_quality_options(&formats);
     let author = dump.uploader.or(dump.channel);
     let canonical_url = dump
         .webpage_url
@@ -991,12 +1045,139 @@ fn map_ytdlp_dump_to_inspection(url: &ValidatedMediaUrl, dump: YtDlpJsonDump) ->
         file_count: gallery_items.len().max(1),
         image_count: 0,
         available_resolutions,
+        quality_options,
         formats,
         direct_urls,
         gallery_items,
         subtitles,
         languages: languages.into_iter().collect(),
         inspected_at: Utc::now(),
+    }
+}
+
+const STANDARD_QUALITY_TIERS: &[u32] = &[2160, 1440, 1080, 720, 480, 360, 240, 144];
+
+fn match_standard_quality_tier(short_side: u32) -> Option<u32> {
+    // Allow +/-16px tolerance for encoder macroblock alignment (e.g. 1088 -> 1080)
+    STANDARD_QUALITY_TIERS
+        .iter()
+        .copied()
+        .find(|&tier| short_side.abs_diff(tier) <= 16)
+}
+
+/// Curates real, supported video quality presets capped to the standard YouTube tier ladder
+/// (`2160p60 4K`, `1440p60 HD`, `1080p60 HD`, `720p60`, `480p`, `360p`, `240p`, `144p`),
+/// surfacing 60fps only when the media actually provides >=48fps streams, omitting unavailable tiers,
+/// and falling back to exact native dimensions (`WxH`) when media uses non-standard dimensions.
+pub fn extract_quality_options(formats: &[MediaFormatOption]) -> Vec<QualityPresetOption> {
+    let mut by_tier: BTreeMap<u32, (u8, u64, QualityPresetOption)> = BTreeMap::new();
+    let mut non_standard_fallback: Option<(u64, QualityPresetOption)> = None;
+
+    for f in formats {
+        if !f.has_video {
+            continue;
+        }
+        let is_watermark = f.format_id.eq_ignore_ascii_case("download")
+            || f.label.to_ascii_lowercase().contains("watermark");
+        if is_watermark {
+            continue;
+        }
+
+        let short_side = match (f.width, f.height) {
+            (Some(w), Some(h)) if w > 0 && h > 0 => w.min(h),
+            (_, Some(h)) if h > 0 => h,
+            (Some(w), None) if w > 0 => w,
+            _ => continue,
+        };
+
+        // Cap presets to 2160p (4K) max tier
+        if short_side > 2176 {
+            continue;
+        }
+
+        let raw_fps = f.fps.unwrap_or(0.0);
+        let rounded_fps = if raw_fps > 0.0 {
+            Some(raw_fps.round() as u32)
+        } else {
+            None
+        };
+        let bitrate = f.bitrate_kbps.unwrap_or(0.0).max(0.0) as u64;
+
+        if let Some(tier) = match_standard_quality_tier(short_side) {
+            let is_high_fps = tier >= 720 && raw_fps >= 48.0;
+            let label = if is_high_fps {
+                format!("{tier}p{}", rounded_fps.unwrap_or(60))
+            } else {
+                format!("{tier}p")
+            };
+            let badge = match tier {
+                2160 => Some("4K".to_string()),
+                1440 | 1080 => Some("HD".to_string()),
+                _ => None,
+            };
+
+            let vc = f.vcodec.as_deref().unwrap_or("");
+            let codec_rank: u8 = if vc.starts_with("avc1") || vc.starts_with("h264") {
+                3
+            } else if vc.starts_with("vp9") || vc.starts_with("vp09") {
+                2
+            } else {
+                1
+            };
+            let priority: u8 = (if is_high_fps { 10 } else { 0 }) + codec_rank;
+
+            let option = QualityPresetOption {
+                format_id: f.format_id.clone(),
+                tier: Some(tier),
+                width: f.width,
+                height: f.height,
+                fps: rounded_fps,
+                label,
+                badge,
+                ext: f.ext.clone(),
+                has_audio: f.has_audio,
+                filesize_bytes: f.filesize_bytes,
+                is_estimated_size: f.is_estimated_size,
+            };
+
+            let should_replace = match by_tier.get(&tier) {
+                None => true,
+                Some((prev_prio, prev_br, _)) => (priority, bitrate) > (*prev_prio, *prev_br),
+            };
+            if should_replace {
+                by_tier.insert(tier, (priority, bitrate, option));
+            }
+        } else {
+            let label = match (f.width, f.height) {
+                (Some(w), Some(h)) => format!("{w}x{h}"),
+                _ => format!("{short_side}p"),
+            };
+            let option = QualityPresetOption {
+                format_id: f.format_id.clone(),
+                tier: None,
+                width: f.width,
+                height: f.height,
+                fps: rounded_fps,
+                label,
+                badge: None,
+                ext: f.ext.clone(),
+                has_audio: f.has_audio,
+                filesize_bytes: f.filesize_bytes,
+                is_estimated_size: f.is_estimated_size,
+            };
+            if non_standard_fallback
+                .as_ref()
+                .is_none_or(|(prev_br, _)| bitrate > *prev_br)
+            {
+                non_standard_fallback = Some((bitrate, option));
+            }
+        }
+    }
+
+    if !by_tier.is_empty() {
+        by_tier.into_values().rev().map(|(_, _, opt)| opt).collect()
+    } else {
+        non_standard_fallback.into_iter().map(|(_, opt)| opt).collect()
     }
 }
 

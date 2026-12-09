@@ -188,6 +188,23 @@ pub struct MediaFormatOption {
     pub direct_url: Option<String>,
 }
 
+/// Curated YouTube-style quality preset derived strictly from real available formats
+/// (capped to standard 2160p..144p tiers with conditional 60fps support, or exact native size).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QualityPresetOption {
+    pub format_id: String,
+    pub tier: Option<u32>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub label: String,
+    pub badge: Option<String>,
+    pub ext: String,
+    pub has_audio: bool,
+    pub filesize_bytes: Option<u64>,
+    pub is_estimated_size: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SubtitleTrack {
     pub lang: String,
@@ -227,6 +244,8 @@ pub struct MediaInspection {
     pub file_count: usize,
     pub image_count: usize,
     pub available_resolutions: Vec<u32>,
+    #[serde(default)]
+    pub quality_options: Vec<QualityPresetOption>,
     pub formats: Vec<MediaFormatOption>,
     pub direct_urls: Vec<DirectMediaUrl>,
     pub gallery_items: Vec<GalleryItem>,
@@ -249,6 +268,8 @@ pub struct DownloadPreferences {
     pub mode: DownloadMode,
     pub format_id: Option<String>,
     pub max_height: Option<u32>,
+    #[serde(default)]
+    pub max_fps: Option<u32>,
     #[serde(default = "default_video_container")]
     pub video_container: VideoContainer,
     #[serde(default = "default_video_codec")]
@@ -306,6 +327,7 @@ impl Default for DownloadPreferences {
             mode: DownloadMode::Auto,
             format_id: None,
             max_height: None,
+            max_fps: None,
             video_container: VideoContainer::Original,
             video_codec: VideoCodecPref::Auto,
             dynamic_range: DynamicRangePref::Auto,

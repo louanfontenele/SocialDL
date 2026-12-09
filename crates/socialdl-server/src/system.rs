@@ -370,9 +370,14 @@ fn linux_desktop_open(
     }
 }
 
-/// Configures or removes optional non-admin OS user autostart for the headless bridge.
+/// Configures or removes optional non-admin OS user autostart for the bridge.
 pub fn set_autostart_enabled(enable: bool) -> Result<(), SocialDlError> {
     let exe = std::env::current_exe()?;
+    set_autostart_enabled_for_exe(enable, &exe)
+}
+
+/// Configures or removes optional non-admin OS user autostart pointing to a specific executable path.
+pub fn set_autostart_enabled_for_exe(enable: bool, exe: &Path) -> Result<(), SocialDlError> {
 
     #[cfg(target_os = "windows")]
     {

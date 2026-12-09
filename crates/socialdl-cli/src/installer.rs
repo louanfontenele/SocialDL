@@ -2,7 +2,7 @@ use crate::tray::trigger_graceful_shutdown_sync;
 use socialdl_core::config::{AppConfig, AppDirectories};
 use socialdl_core::error::SocialDlError;
 use socialdl_core::storage::Storage;
-use socialdl_server::system::set_autostart_enabled;
+use socialdl_server::system::{set_autostart_enabled, set_autostart_enabled_for_exe};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -64,7 +64,7 @@ pub fn install_user_tray_service(
         std::fs::set_permissions(&target_exe, std::fs::Permissions::from_mode(0o755))?;
     }
 
-    register_installed_autostart(&target_exe)?;
+    set_autostart_enabled_for_exe(true, &target_exe)?;
 
     #[cfg(target_os = "windows")]
     if let Some(bin_dir) = target_exe.parent() {
@@ -130,86 +130,6 @@ fn spawn_detached_tray_process(exe_path: &Path) -> Result<(), SocialDlError> {
     }
 
     cmd.spawn()?;
-    Ok(())
-}
-
-fn register_installed_autostart(installed_exe: &Path) -> Result<(), SocialDlError> {
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let cmd_val = format!("\"{}\" tray", installed_exe.display());
-        let status = Command::new("reg")
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-                "/v",
-                "SocialDL",
-                "/t",
-                "REG_SZ",
-                "/d",
-                &cmd_val,
-                "/f",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()?;
-        if !status.success() {
-            return Err(SocialDlError::Config(
-                "Failed registering Windows HKCU Run autostart entry".into(),
-            ));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(home) = std::env::var_os("HOME").map(PathBuf::from) {
-            let agents_dir = home.join("Library").join("LaunchAgents");
-            std::fs::create_dir_all(&agents_dir)?;
-            let plist_path = agents_dir.join("io.socialdl.bridge.plist");
-            let plist = format!(
-                r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>io.socialdl.bridge</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>{}</string>
-        <string>tray</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <false/>
-</dict>
-</plist>
-"#,
-                installed_exe.display()
-            );
-            std::fs::write(&plist_path, plist)?;
-        }
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        let xdg_config = std::env::var_os("XDG_CONFIG_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")));
-        if let Some(cfg_root) = xdg_config {
-            let autostart_dir = cfg_root.join("autostart");
-            std::fs::create_dir_all(&autostart_dir)?;
-            let desktop_file = autostart_dir.join("socialdl.desktop");
-            let entry = format!(
-                "[Desktop Entry]\nType=Application\nName=SocialDL Bridge\nComment=Local SocialDL Media Bridge\nExec=\"{}\" tray\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
-                installed_exe.display()
-            );
-            std::fs::write(&desktop_file, entry)?;
-        }
-    }
-
     Ok(())
 }
 

@@ -610,8 +610,54 @@ impl Storage {
     }
 
     pub fn get_history_item(&self, id: &Uuid) -> Result<Option<HistoryRecord>, SocialDlError> {
-        let items = self.list_history(1000)?;
-        Ok(items.into_iter().find(|h| &h.id == id))
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| SocialDlError::Storage("Storage mutex poisoned".into()))?;
+
+        let rec = conn
+            .query_row(
+                "SELECT id, task_id, canonical_url, platform_id, title, author, mode, output_files_json, filesize_bytes, engine, completed_at
+                 FROM history WHERE id = ?1",
+                params![id.to_string()],
+                |r| {
+                    let id_str: String = r.get(0)?;
+                    let task_str: String = r.get(1)?;
+                    let mode_str: String = r.get(6)?;
+                    let files_str: String = r.get(7)?;
+                    let engine_str: String = r.get(9)?;
+                    let completed_str: String = r.get(10)?;
+
+                    let mode = serde_json::from_str::<DownloadMode>(&format!("\"{mode_str}\""))
+                        .unwrap_or(DownloadMode::Auto);
+                    let output_files: Vec<String> =
+                        serde_json::from_str(&files_str).unwrap_or_default();
+                    let engine = match engine_str.as_str() {
+                        "gallery-dl" => EngineKind::GalleryDl,
+                        "direct-http" => EngineKind::DirectHttp,
+                        "mock" => EngineKind::Mock,
+                        _ => EngineKind::YtDlp,
+                    };
+
+                    Ok(HistoryRecord {
+                        id: Uuid::parse_str(&id_str).unwrap_or_else(|_| Uuid::new_v4()),
+                        task_id: Uuid::parse_str(&task_str).unwrap_or_else(|_| Uuid::new_v4()),
+                        canonical_url: r.get(2)?,
+                        platform_id: r.get(3)?,
+                        title: r.get(4)?,
+                        author: r.get(5)?,
+                        mode,
+                        output_files,
+                        filesize_bytes: r.get::<_, i64>(8)?.max(0) as u64,
+                        engine,
+                        completed_at: DateTime::parse_from_rfc3339(&completed_str)
+                            .map(|d| d.with_timezone(&Utc))
+                            .unwrap_or_else(|_| Utc::now()),
+                    })
+                },
+            )
+            .optional()?;
+        Ok(rec)
     }
 
     pub fn clear_history(&self, platform_filter: Option<&str>) -> Result<usize, SocialDlError> {

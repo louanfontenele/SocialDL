@@ -135,6 +135,9 @@ impl QueueManager {
                 if let Some(existing) = tasks.values().find(|t| {
                     t.canonical_url == validated.canonical
                         && t.preferences.mode == req.preferences.mode
+                        && t.preferences.format_id == req.preferences.format_id
+                        && t.preferences.max_height == req.preferences.max_height
+                        && t.preferences.max_fps == req.preferences.max_fps
                         && (t.state == TaskState::Queued
                             || t.state.is_active()
                             || (t.state == TaskState::Completed
@@ -149,9 +152,13 @@ impl QueueManager {
                     )));
                 }
             }
-            if let Ok(Some(hist)) = self
-                .storage
-                .find_existing_history_for_url(&validated.canonical)
+            let has_explicit_quality = req.preferences.format_id.is_some()
+                || req.preferences.max_height.is_some()
+                || req.preferences.max_fps.is_some();
+            if !has_explicit_quality
+                && let Ok(Some(hist)) = self
+                    .storage
+                    .find_existing_history_for_url(&validated.canonical)
                 && hist.mode == req.preferences.mode
             {
                 return Err(SocialDlError::Validation(format!(

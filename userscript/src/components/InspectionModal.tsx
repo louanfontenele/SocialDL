@@ -16,6 +16,7 @@ import {
   type DownloadPreferences,
   type ImageFormat,
   type MediaInspection,
+  type QualityPresetOption,
   type TransformMode,
   type VideoCodecPref,
   type VideoContainer,
@@ -45,6 +46,7 @@ export function InspectionModal({
   const [activeTab, setActiveTab] = useState<"formats" | "direct" | "gallery">("formats");
   const [mode, setMode] = useState<DownloadMode>("auto");
   const [selectedFormatId, setSelectedFormatId] = useState<string | null>(null);
+  const [selectedQuality, setSelectedQuality] = useState<QualityPresetOption | null>(null);
   const [videoContainer, setVideoContainer] = useState<VideoContainer>("original");
   const [videoCodec, setVideoCodec] = useState<VideoCodecPref>("auto");
   const [audioFormat, setAudioFormat] = useState<AudioFormat>("original");
@@ -60,6 +62,7 @@ export function InspectionModal({
   useEffect(() => {
     if (inspection) {
       setSelectedFormatId(null);
+      setSelectedQuality(null);
       if (inspection.is_gallery || inspection.gallery_items.length > 1) {
         setMode("gallery");
         setSelectedGallery(inspection.gallery_items.map((g) => g.index));
@@ -102,6 +105,8 @@ export function InspectionModal({
       const prefs: DownloadPreferences = {
         ...defaultDownloadPreferences(mode),
         format_id: selectedFormatId,
+        max_height: selectedQuality?.tier ?? null,
+        max_fps: selectedQuality?.fps ?? null,
         video_container: videoContainer,
         video_codec: videoCodec,
         audio_format: audioFormat,
@@ -223,21 +228,33 @@ export function InspectionModal({
           <div className="flex flex-wrap gap-1.5">
             <SdlButton
               variant={mode === "auto" || mode === "video" ? "primary" : "secondary"}
-              onClick={() => setMode("auto")}
+              onClick={() => {
+                setMode("auto");
+                setSelectedFormatId(null);
+                setSelectedQuality(null);
+              }}
             >
               <Film className="h-3.5 w-3.5" />
               {t.modeAuto}
             </SdlButton>
             <SdlButton
               variant={mode === "audio" ? "primary" : "secondary"}
-              onClick={() => setMode("audio")}
+              onClick={() => {
+                setMode("audio");
+                setSelectedFormatId(null);
+                setSelectedQuality(null);
+              }}
             >
               <Music className="h-3.5 w-3.5" />
               {t.modeAudio}
             </SdlButton>
             <SdlButton
               variant={mode === "video_mute" ? "primary" : "secondary"}
-              onClick={() => setMode("video_mute")}
+              onClick={() => {
+                setMode("video_mute");
+                setSelectedFormatId(null);
+                setSelectedQuality(null);
+              }}
             >
               <VolumeX className="h-3.5 w-3.5" />
               {t.modeMute}
@@ -407,11 +424,62 @@ export function InspectionModal({
                 )}
               </div>
 
+              {(mode === "auto" || mode === "video" || mode === "video_mute") &&
+                inspection.quality_options &&
+                inspection.quality_options.length > 0 && (
+                  <div className="flex flex-col gap-1.5">
+                    <span className="px-1 text-xs font-medium text-muted">
+                      {t.overlayAvailableQualities}
+                    </span>
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFormatId(null);
+                          setSelectedQuality(null);
+                        }}
+                        className={`cursor-pointer rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                          selectedFormatId === null
+                            ? "border-accent bg-accent/15 text-foreground"
+                            : "border-border bg-surface text-muted hover:text-foreground"
+                        }`}
+                      >
+                        {t.modeAuto}
+                      </button>
+                      {inspection.quality_options.map((q) => (
+                        <button
+                          key={q.format_id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedFormatId(q.format_id);
+                            setSelectedQuality(q);
+                          }}
+                          className={`inline-flex cursor-pointer items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors ${
+                            selectedFormatId === q.format_id
+                              ? "border-accent bg-accent/15 text-foreground"
+                              : "border-border bg-surface text-muted hover:text-foreground"
+                          }`}
+                        >
+                          <span>{q.label}</span>
+                          {q.badge && (
+                            <span className="rounded bg-surface-tertiary px-1 py-0.5 text-[9px] font-bold text-foreground">
+                              {q.badge}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
               {inspection.formats.length > 0 && (
                 <div className="max-h-52 overflow-y-auto rounded-xl border border-border">
                   <button
                     type="button"
-                    onClick={() => setSelectedFormatId(null)}
+                    onClick={() => {
+                      setSelectedFormatId(null);
+                      setSelectedQuality(null);
+                    }}
                     className={`flex w-full cursor-pointer items-center justify-between border-b border-separator px-3 py-2 text-left text-xs transition-colors ${
                       selectedFormatId === null
                         ? "bg-accent/15 font-semibold text-foreground"
@@ -425,7 +493,10 @@ export function InspectionModal({
                     <button
                       key={f.format_id}
                       type="button"
-                      onClick={() => setSelectedFormatId(f.format_id)}
+                      onClick={() => {
+                        setSelectedFormatId(f.format_id);
+                        setSelectedQuality(null);
+                      }}
                       className={`flex w-full cursor-pointer items-center justify-between border-b border-separator px-3 py-2 text-left text-xs transition-colors last:border-b-0 ${
                         selectedFormatId === f.format_id
                           ? "bg-accent/15 font-semibold text-foreground"

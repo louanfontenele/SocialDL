@@ -90,6 +90,8 @@ export interface TranslationDictionary {
   overlayImageWebp: string;
   overlayMp41080: string;
   overlayMp4720: string;
+  overlayLoadingQualities: string;
+  overlayAvailableQualities: string;
   overlayAudioOnly: string;
   overlayInspectUrls: string;
   overlaySwitchCorner: string;
@@ -194,6 +196,8 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayImageWebp: "Convert to WebP",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
+    overlayLoadingQualities: "Loading available qualities...",
+    overlayAvailableQualities: "Available Qualities",
     overlayAudioOnly: "Audio only",
     overlayInspectUrls: "Inspect streams & direct URLs",
     overlaySwitchCorner: "Move button to opposite corner",
@@ -296,6 +300,8 @@ export const TRANSLATIONS: Record<SupportedLocale, TranslationDictionary> = {
     overlayImageWebp: "Converter para WebP",
     overlayMp41080: "1080p HD (MP4)",
     overlayMp4720: "720p (MP4)",
+    overlayLoadingQualities: "Carregando qualidades disponíveis...",
+    overlayAvailableQualities: "Qualidades Disponíveis",
     overlayAudioOnly: "Somente áudio",
     overlayInspectUrls: "Inspecionar streams e URLs diretas",
     overlaySwitchCorner: "Mover botão para o outro canto",

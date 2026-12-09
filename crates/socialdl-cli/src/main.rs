@@ -4,7 +4,7 @@ mod tray;
 use clap::{Parser, Subcommand};
 use socialdl_core::config::{AppConfig, AppDirectories, UpdateChannel};
 use socialdl_core::error::SocialDlError;
-use socialdl_core::models::{CreateDownloadRequest, DownloadMode, DownloadPreferences};
+use socialdl_core::models::{DownloadMode, DownloadPreferences};
 use socialdl_core::platforms::PlatformRegistry;
 use socialdl_core::storage::Storage;
 use socialdl_engines::EngineRouter;
@@ -91,9 +91,12 @@ enum Commands {
         /// Download audio only
         #[arg(long)]
         audio: bool,
-        /// Maximum video vertical resolution (e.g. 1080, 720)
+        /// Maximum video resolution tier (e.g. 2160, 1440, 1080, 720, 480)
         #[arg(long)]
         max_height: Option<u32>,
+        /// Maximum video frame rate (e.g. 60, 30)
+        #[arg(long)]
+        max_fps: Option<u32>,
     },
     /// Configure local port, download folder, auto-update, or OS autostart
     Config {
@@ -472,6 +475,17 @@ async fn run_async_cli(
                 println!("Canonical URL: {}", info.canonical_url);
                 println!("Engine       : {}", info.engine_used.as_str());
                 println!("Formats      : {}", info.formats.len());
+                if !info.quality_options.is_empty() {
+                    let labels: Vec<String> = info
+                        .quality_options
+                        .iter()
+                        .map(|q| match &q.badge {
+                            Some(b) => format!("{} ({b})", q.label),
+                            None => q.label.clone(),
+                        })
+                        .collect();
+                    println!("Qualities    : {}", labels.join(", "));
+                }
                 println!("Direct URLs  : {}", info.direct_urls.len());
                 for d in info.direct_urls.iter().take(5) {
                     println!("  - [{}] {} -> {}", d.id, d.label, d.url);
@@ -482,6 +496,7 @@ async fn run_async_cli(
             url,
             audio,
             max_height,
+            max_fps,
         } => {
             let validated = PlatformRegistry::validate_url(&url)?;
             let deps = Arc::new(DependencyManager::new(dirs.clone())?);
@@ -493,6 +508,7 @@ async fn run_async_cli(
                     DownloadMode::Auto
                 },
                 max_height,
+                max_fps,
                 ..config.defaults.clone()
             };
             let (_tx, rx) = watch::channel(false);
@@ -520,15 +536,6 @@ async fn run_async_cli(
                         prog.stage_label
                     );
                 }),
-            };
-            let _ = CreateDownloadRequest {
-                url: url.clone(),
-                preferences: DownloadPreferences::default(),
-                priority: 0,
-                allow_duplicate: true,
-                title_hint: None,
-                author_hint: None,
-                fallback_media_url: None,
             };
             let out = router.download(ctx, &config).await?;
             println!("Download finished ({}):", out.engine_used.as_str());
