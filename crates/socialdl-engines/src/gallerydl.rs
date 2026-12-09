@@ -332,8 +332,11 @@ impl DownloadEngine for GalleryDlEngine {
                 .unwrap_or("jpg")
                 .to_string();
 
-            let (working_file, final_ext) = if !matches!(orig_ext.to_ascii_lowercase().as_str(), "mp4" | "webm" | "mov" | "mkv" | "m4v")
-                && ctx.preferences.image_format != ImageFormat::Original
+            let (working_file, final_ext) = if !matches!(
+                orig_ext.to_ascii_lowercase().as_str(),
+                "mp4" | "webm" | "mov" | "mkv" | "m4v"
+            ) && ctx.preferences.image_format
+                != ImageFormat::Original
                 && let Some(target_ext) = ctx.preferences.image_format.as_ext()
                 && !orig_ext.eq_ignore_ascii_case(target_ext)
                 && let Some(ref ff) = ffmpeg_bin

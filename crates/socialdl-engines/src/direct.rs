@@ -102,7 +102,10 @@ impl Resolve for PublicDnsResolver {
         let host = name.as_str().to_owned();
         Box::pin(async move {
             let addresses: Vec<_> = lookup_host((host.as_str(), 443)).await?.collect();
-            if addresses.is_empty() || addresses.iter().any(|addr| !is_global_unicast_ip(&addr.ip()))
+            if addresses.is_empty()
+                || addresses
+                    .iter()
+                    .any(|addr| !is_global_unicast_ip(&addr.ip()))
             {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::PermissionDenied,
@@ -222,9 +225,7 @@ impl DownloadEngine for DirectHttpEngine {
         ctx: EngineDownloadContext,
         config: &AppConfig,
     ) -> Result<EngineDownloadResult, SocialDlError> {
-        let resp = self
-            .get_following_safe_redirects(&ctx.url)
-            .await?;
+        let resp = self.get_following_safe_redirects(&ctx.url).await?;
         if !resp.status().is_success() {
             return Err(SocialDlError::EngineExecution {
                 tool: "direct-http".into(),
